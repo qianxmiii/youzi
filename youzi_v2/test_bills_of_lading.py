@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 
 from youzi_v2.db.connection import Database
-from youzi_v2.services.bills_of_lading import get_bill, list_bills, record_customs_nodes, save_binding
+from youzi_v2.services.bills_of_lading import get_bill, list_bills, record_bill_route_nodes, record_customs_nodes, save_binding
 
 
 class BillOfLadingTest(unittest.TestCase):
@@ -85,6 +85,52 @@ class BillOfLadingTest(unittest.TestCase):
         self.conn.execute("UPDATE shipments SET container_no='BOX2' WHERE id='2'")
         containers = get_bill(self.database, "BILL-A")["containers"]
         self.assertEqual([c["customs"]["import"]["status"] for c in containers], ["inspection", "released"])
+
+    def test_shipment_milestones_keep_evidence_separate(self):
+        record_bill_route_nodes(self.database, "TEST-1", [
+            {"status": 203, "nodeTime": "2026-11-22 08:00:00"},
+            {"status": 203, "nodeTime": "2026-11-21 08:00:00"},
+            {"status": 403, "nodeTime": "2026-11-25 08:00:00"},
+            {"status": 509, "nodeTime": "2026-11-28 08:00:00"},
+            {"status": 601, "nodeTime": "2026-11-30 08:00:00"},
+        ])
+        record_bill_route_nodes(self.database, "TEST-1", [
+            {"status": 203, "nodeTime": "2026-11-23 08:00:00"},
+            {"status": 402, "nodeTime": "2026-11-26 08:00:00"},
+        ])
+        self.conn.execute("""
+            UPDATE shipments SET route_last_mile_handover_time='2026-11-29 08:00:00', route_status='203' WHERE id='2'
+        """)
+        bill = get_bill(self.database, "BILL-A")
+        first, second = [row["milestones"] for row in bill["containers"][0]["shipments"]]
+        self.assertEqual(first["warehouseOut"]["time"], "2026-11-21 08:00:00")
+        self.assertIsNone(first["warehouseIn"])
+        self.assertIsNone(first["importRelease"])
+        self.assertEqual(first["deliveryArranged"]["status"], "TRUCK_DISPATCH_APPOINTED")
+        self.assertEqual(first["signed"]["time"], "2026-11-30 08:00:00")
+        self.assertEqual(second["warehouseOut"], {"time": None, "status": "WAREHOUSE_OUT"})
+        self.assertEqual(second["deliveryArranged"]["status"], "LAST_MILE_HANDOVER")
+        self.assertIsNone(second["signed"])
+        page = list_bills(self.database, "", "BILL-A", "", 30, 0, progress=True)
+        nodes = page["items"][0]["progress"]
+        self.assertEqual(nodes["signed"]["count"], 1)
+        self.assertEqual(nodes["warehouseOut"], {"count": 2, "latest": "2026-11-21 08:00:00", "missing": 0})
+        self.assertEqual(nodes["importRelease"]["count"], 0)
+        self.assertNotIn("progress", list_bills(self.database, "", "BILL-A", "", 30, 0)["items"][0])
+
+    def test_missing_progress_requires_later_evidence_per_shipment(self):
+        def progress():
+            return list_bills(self.database, "US", "BILL-A", "", 30, 0, progress=True)["items"][0]["progress"]
+
+        self.assertEqual(progress()["warehouseIn"]["missing"], 0)
+        self.conn.execute("UPDATE shipments SET route_status='203' WHERE id='1'")
+        self.assertEqual(progress()["warehouseIn"]["missing"], 1)
+        self.conn.execute("UPDATE shipments SET route_status='301' WHERE id='2'")
+        nodes = progress()
+        self.assertEqual(nodes["warehouseIn"]["missing"], 2)
+        self.assertEqual(nodes["warehouseOut"]["count"], 1)
+        self.assertEqual(nodes["warehouseOut"]["missing"], 1)
+        self.assertEqual(nodes["arrived"]["missing"], 0)
 
     def test_untimed_inspection_is_not_cleared_by_another_shipment(self):
         self.conn.execute("UPDATE shipments SET route_status='IMPORT_CUSTOMS_EXCEPTION' WHERE id='1'")

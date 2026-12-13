@@ -1,4 +1,5 @@
 import { api } from '@/api/client'
+import type { BillMilestoneKey, BillShipmentMilestones } from '@/constants/billMilestones'
 
 export type BillState = '' | 'unbound' | 'review' | 'planned' | 'departed' | 'arrived' | 'inspection' | 'delivered'
 export type BillDeliveryScope = 'all' | 'open' | 'delivered'
@@ -21,6 +22,7 @@ interface BillShipment {
   vesselVoyage: string | null
   latestTrackingTime: string | null
   latestTrackingDesc: string | null
+  milestones?: BillShipmentMilestones
 }
 
 interface BillContainer {
@@ -45,6 +47,8 @@ export interface BillBinding {
 }
 
 export interface BillOfLading {
+  progress?: Record<BillMilestoneKey, { count: number; latest: string | null; missing: number }>
+  hasFcl: boolean
   billNo: string
   shipmentCount: number
   countries: string[]
@@ -75,6 +79,7 @@ export function listBillsOfLading(query: {
   port_call_id?: string
   origin_port?: string
   destination_port?: string
+  progress?: boolean
   delivery_scope?: BillDeliveryScope
 }) {
   return api<{
@@ -91,5 +96,11 @@ export function getBillOfLading(billNo: string) {
 export function bindBillOfLading(billNo: string, voyageId: string | null, originCallId: string | null, destinationCallId: string | null) {
   return api<BillDetail>(`${endpoint}/binding`, {
     method: 'PUT', query: { bill_no: billNo }, body: { voyageId, originCallId, destinationCallId }, retry: 0,
+  })
+}
+
+export function bindBillContainer(billNo: string, previousContainerNo: string | null, shipmentIds: string[], containerNo: string) {
+  return api<BillDetail>(`${endpoint}/container-binding`, {
+    method: 'PUT', query: { bill_no: billNo }, body: { previousContainerNo, shipmentIds, containerNo }, retry: 0,
   })
 }

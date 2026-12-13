@@ -1,4 +1,4 @@
-"""提单航次绑定及运单的最新清关节点。"""
+"""提单航次绑定、清关证据和运单节点。"""
 
 import sqlite3
 
@@ -21,6 +21,14 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
             node_time TEXT NOT NULL,
             description TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (shipment_no, phase)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS shipment_bill_milestones (
+            shipment_no TEXT NOT NULL,
+            route_status TEXT NOT NULL,
+            node_time TEXT NOT NULL,
+            PRIMARY KEY (shipment_no, route_status)
         )
     """)
     conn.execute("""

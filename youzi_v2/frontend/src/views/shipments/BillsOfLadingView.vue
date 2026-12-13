@@ -1,12 +1,16 @@
 <script setup lang="ts">
+import { useWorkspaceRefresh } from '@/composables/useWorkspaceRefresh'
 import { computed, h, nextTick, onActivated, ref, watch } from 'vue'
-import { NButton, NDataTable, NDrawer, NDrawerContent, NInput, NModal, NPagination, NSelect, NSpin, NTag, useMessage, type DataTableColumns } from 'naive-ui'
+import { useStorage } from '@vueuse/core'
+import { BILL_MILESTONES, type BillMilestoneKey } from '@/constants/billMilestones'
+import { NRadioGroup, NRadioButton, NButton, NDataTable, NDrawer, NDrawerContent, NInput, NModal, NPagination, NSelect, NSpin, NTag, useMessage, type DataTableColumns } from 'naive-ui'
 import { useDebounceFn } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
-import { bindBillOfLading, getBillOfLading, listBillsOfLading, type BillDeliveryScope, type BillDetail, type BillOfLading, type BillPortOptions, type BillState, type CustomsEvidence } from '@/api/billsOfLading'
+import { bindBillContainer, bindBillOfLading, getBillOfLading, listBillsOfLading, type BillDeliveryScope, type BillDetail, type BillOfLading, type BillPortOptions, type BillState, type CustomsEvidence } from '@/api/billsOfLading'
 import { getShipment } from '@/api/shipments'
 import { createVesselSchedule, getVesselSchedule, listVesselSchedules } from '@/api/vesselSchedules'
 import ShipmentTrackingDrawer from '@/components/shipments/ShipmentTrackingDrawer.vue'
+import BillVoyageExpansion from '@/components/shipments/BillVoyageExpansion.vue'
 import BillPortCallPicker from '@/components/vessel-schedules/BillPortCallPicker.vue'
 import VoyageFormModal from '@/components/vessel-schedules/VoyageFormModal.vue'
 import { routeStatusLabelZh } from '@/constants/shipmentRouteStatus'
@@ -21,6 +25,9 @@ const items = ref<BillOfLading[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = 30
+const viewMode = useStorage<'list' | 'progress'>('youzi.bill.view', 'list')
+const focusedNode = ref<BillMilestoneKey | null>(null)
+const nodeLabel = computed(() => BILL_MILESTONES.find(node => node.key === focusedNode.value)?.label)
 const search = ref('')
 const keyword = ref('')
 const country = ref('US')
@@ -35,6 +42,9 @@ const detailShow = ref(false)
 const detailLoading = ref(false)
 const detail = ref<BillDetail | null>(null)
 const detailBody = ref<HTMLElement | null>(null)
+const editingContainer = ref<BillDetail['containers'][number] | null>(null)
+const containerNoInput = ref('')
+const savingContainer = ref(false)
 const bindingShow = ref(false)
 const createVoyageShow = ref(false)
 const creatingVoyage = ref(false)
@@ -49,6 +59,32 @@ const originId = ref<string | null>(null)
 const destinationId = ref<string | null>(null)
 const trackingShow = ref(false)
 const trackingShipment = ref<Shipment | null>(null)
+
+function editContainer(container: BillDetail['containers'][number]) {
+  editingContainer.value = container
+  containerNoInput.value = container.containerNo || ''
+}
+
+async function saveContainer() {
+  const billNo = detail.value?.billNo
+  const container = editingContainer.value
+  const containerNo = containerNoInput.value.trim()
+  if (!billNo || !container || !containerNo || savingContainer.value) return
+  savingContainer.value = true
+  try {
+    const updated = await bindBillContainer(
+      billNo, container.containerNo, container.shipments.map(row => row.id), containerNo,
+    )
+    if (detail.value?.billNo === billNo) detail.value = updated
+    editingContainer.value = null
+    message.success('柜号已保存')
+    await load()
+  } catch (e) {
+    message.error(apiErrorMessage(e, '保存柜号失败'))
+  } finally {
+    savingContainer.value = false
+  }
+}
 
 const states = [
   { label: '全部状态', value: '' }, { label: '待绑航次', value: 'unbound' },
@@ -110,6 +146,13 @@ function dateText(value?: string | null) {
   return value?.slice(0, 10) || '—'
 }
 
+function renderDate(value: string | null | undefined, estimated = false) {
+  return h('span', {
+    title: value || undefined,
+    class: ['whitespace-nowrap tabular-nums text-[13px]', estimated || !value ? 'text-[var(--color-muted)]' : 'font-semibold'],
+  }, dateText(value))
+}
+
 function conflict(voyage: string | null) {
   const assigned = detail.value?.binding?.vesselVoyage
   return Boolean(assigned && voyage && voyage.trim().toUpperCase() !== assigned.trim().toUpperCase())
@@ -124,6 +167,7 @@ async function load() {
     const result = await listBillsOfLading({
       country: country.value, search: keyword.value, state: state.value,
       delivery_scope: deliveryScope.value,
+      progress: viewMode.value === 'progress' || undefined,
       origin_port: originPort.value ?? undefined, destination_port: destinationPort.value ?? undefined,
       limit: pageSize, offset: (page.value - 1) * pageSize,
     })
@@ -148,10 +192,11 @@ watch(country, () => {
   destinationPort.value = null
 }, { flush: 'sync' })
 watch([country, state, deliveryScope, keyword, originPort, destinationPort], () => { page.value = 1 }, { flush: 'sync' })
-watch([page, country, state, deliveryScope, keyword, originPort, destinationPort], load)
+watch([page, country, state, deliveryScope, keyword, originPort, destinationPort, viewMode], load)
 
 let detailRevision = 0
-async function openDetail(billNo: string) {
+async function openDetail(billNo: string, node: BillMilestoneKey | null = null) {
+  focusedNode.value = node
   const revision = ++detailRevision
   detail.value = null
   detailLoading.value = true
@@ -257,6 +302,11 @@ function openBinding() {
   void searchVoyages('')
 }
 
+async function bindFromList(billNo: string) {
+  await openDetail(billNo)
+  if (detailShow.value && detail.value?.billNo === billNo) openBinding()
+}
+
 async function createVoyage(payload: VesselVoyagePayload) {
   if (creatingVoyage.value) return
   creatingVoyage.value = true
@@ -331,10 +381,11 @@ function refreshDetail(shipment: Shipment) {
   void load()
 }
 
-onActivated(() => {
+function refreshBills() {
   void load()
   if (detailShow.value && detail.value) void reloadDetail()
-})
+}
+onActivated(refreshBills)
 
 const portTones: ReadonlyMap<string, string> = new Map([
   ['shanghai', 'sky'], ['上海', 'sky'], ['cnsha', 'sky'],
@@ -361,41 +412,135 @@ function renderPorts(boundPort?: string | null, shipmentPorts?: string[] | null)
   }))
 }
 
+function renderBillNo(row: BillOfLading) {
+  const numbers = row.billNo.split(/[,，;；\n]+/).map(value => value.trim()).filter(Boolean)
+  return h('button', {
+    type: 'button',
+    class: 'flex max-w-full cursor-pointer items-center gap-1.5 text-left font-semibold text-[var(--color-accent)] hover:underline',
+    title: row.billNo,
+    onClick: () => openDetail(row.billNo),
+  }, [
+    h('span', { class: 'min-w-0 truncate' }, numbers[0] || row.billNo),
+    numbers.length > 1
+      ? h('span', { class: 'shrink-0 rounded bg-[var(--tag-violet-bg)] px-1 text-xs' }, `+${numbers.length - 1}`)
+      : null,
+  ])
+}
+
+function renderInspectionFilter(label: string) {
+  return h('button', {
+    type: 'button',
+    class: 'cursor-pointer rounded hover:ring-1 hover:ring-[var(--tag-orange-fg)]',
+    title: '筛选有查验的提单',
+    onClick: () => { state.value = 'inspection' },
+  }, [h(NTag, { size: 'small', type: 'warning', bordered: false }, () => label)])
+}
+
 const columns: DataTableColumns<BillOfLading> = [
-  { title: '提单号', key: 'billNo', width: 180, render: row => h(NButton, { text: true, type: 'primary', onClick: () => openDetail(row.billNo) }, () => row.billNo) },
+  {
+    type: 'expand',
+    fixed: 'left',
+    width: 42,
+    renderExpand: row => h(BillVoyageExpansion, {
+      bill: row,
+      onBind: () => bindFromList(row.billNo),
+      onDetail: () => openDetail(row.billNo),
+    }),
+  },
+  { title: '提单号', key: 'billNo', fixed: 'left', width: 180, render: renderBillNo },
   { title: '柜号', key: 'containers', width: 150, ellipsis: { tooltip: true }, render: row => row.containers.map(c => c.containerNo).filter(Boolean).join('、') || '—' },
   { title: '票数', key: 'shipmentCount', width: 70, align: 'right' },
+  { title: '装载类型', key: 'hasFcl', width: 88, render: row => h(
+    NTag,
+    { size: 'small', type: row.hasFcl ? 'info' : 'default', bordered: false },
+    () => row.hasFcl ? '整柜' : '拼箱',
+  ) },
   { title: '状态', key: 'billStatus', width: 124, render: renderBillStatus },
   { title: '国家', key: 'countries', width: 90, render: row => row.countries.join('、') || '—' },
   { title: '船名航次', key: 'voyage', width: 180, ellipsis: { tooltip: true }, render: row => row.binding?.vesselVoyage || '—' },
   { title: '起运港', key: 'originPort', width: 116, render: row => renderPorts(row.binding?.originPort, row.originPorts) },
   { title: '目的港', key: 'destinationPort', width: 116, render: row => renderPorts(row.binding?.destinationPort, row.destinationPorts) },
-  { title: '预计离港', key: 'etd', width: 104, render: row => dateText(row.binding?.etd) },
-  { title: '实际离港', key: 'atd', width: 104, render: row => dateText(row.binding?.atd) },
-  { title: '预计到港', key: 'eta', width: 104, render: row => dateText(row.binding?.eta) },
-  { title: '实际到港', key: 'ata', width: 104, render: row => dateText(row.binding?.ata) },
+  { title: '预计离港', key: 'etd', width: 104, render: row => renderDate(row.binding?.etd, true) },
+  { title: '实际离港', key: 'atd', width: 104, render: row => renderDate(row.binding?.atd) },
+  { title: '预计到港', key: 'eta', width: 104, render: row => renderDate(row.binding?.eta, true) },
+  { title: '实际到港', key: 'ata', width: 104, render: row => renderDate(row.binding?.ata) },
   { title: '清关', key: 'customs', minWidth: 166, render: row => {
     const tags = phases.flatMap(phase => {
       const states = row.containers.filter(c => !c.unassigned).map(c => c.customs[phase.key]?.status).filter(Boolean)
-      if (states.includes('inspection')) return [h(NTag, { size: 'small', type: 'warning', bordered: false }, () => `${phase.label}查验`)]
+      if (states.includes('inspection')) return [renderInspectionFilter(`${phase.label}查验`)]
       if (states.length && states.length === row.containers.length && states.every(value => value === 'released')) {
-        return [h(NTag, { size: 'small', type: 'success', bordered: false }, () => `${phase.label}已放行`)]
+        return [h('span', { class: 'rounded bg-[var(--tag-slate-bg)] px-1.5 py-0.5 text-xs text-secondary' }, `${phase.label}已放行`)]
       }
       return []
     })
     if (row.containers.some(c => c.unassigned && Object.values(c.customs).some(event => event?.status === 'inspection'))) {
-      tags.push(h(NTag, { size: 'small', type: 'warning', bordered: false }, () => '查验柜号待核对'))
+      tags.push(renderInspectionFilter('查验柜号待核对'))
     }
     return tags.length ? h('div', { class: 'flex flex-wrap gap-1' }, tags) : '—'
   } },
 ]
+const stages = [
+  { label: '港前', color: '#3985d7', nodes: BILL_MILESTONES.slice(0, 3) },
+  { label: '海运', color: '#0e9a9a', nodes: BILL_MILESTONES.slice(3, 5) },
+  { label: '目的港', color: '#9271d9', nodes: BILL_MILESTONES.slice(5, 7) },
+  { label: '派送', color: '#399b69', nodes: BILL_MILESTONES.slice(7) },
+]
+
+function renderStage(row: BillOfLading, stage: typeof stages[number]) {
+  if (!row.progress) return '—'
+  return h('div', { class: 'bill-stage' }, stage.nodes.map(({ key, label }) => {
+    const { count, latest, missing } = row.progress![key]
+    const phase = key === 'exportRelease' ? 'export' : key === 'importRelease' ? 'import' : null
+    const inspection = phase && row.containers.some(c => c.customs[phase]?.status === 'inspection')
+    const state = inspection ? 'inspection' : count === row.shipmentCount ? 'done' : count ? 'partial' : missing === row.shipmentCount ? 'missing' : 'empty'
+    const title = [label, inspection ? '查验中' : '', `${count}/${row.shipmentCount} 票有记录`, missing ? `${missing} 票缺记录` : '', latest].filter(Boolean).join(' · ')
+    return h('button', {
+      class: ['bill-step', 'bill-step--' + state], type: 'button', title, 'aria-label': title,
+      onClick: () => openDetail(row.billNo, key),
+    }, [h('span', { class: 'bill-dot' }, inspection ? '!' : state === 'done' ? '✓' : ''),
+        state === 'partial' ? h('small', `${count}/${row.shipmentCount}`) : null])
+  }))
+}
+
+const progressColumns: DataTableColumns<BillOfLading> = [
+  columns[0],
+  { title: '提单号 / 柜号', key: 'billNo', width: 194, fixed: 'left', render: row => {
+    const boxes = row.containers.map(c => c.containerNo).filter(Boolean).join('、')
+    return h('div', { class: 'min-w-0' }, [renderBillNo(row),
+      h('div', { class: 'truncate text-xs text-secondary', title: boxes }, boxes || '柜号未录入')])
+  } },
+  { title: '装载', key: 'load', width: 95, render: row => h('div', { class: 'text-xs' },
+    [h('span', { class: row.hasFcl ? 'text-sky-600' : 'text-secondary' }, row.hasFcl ? '整柜' : '拼箱'), ` · ${row.shipmentCount}票`]) },
+  { title: '船名航次', key: 'voyage', width: 154, ellipsis: { tooltip: true }, render: row => row.binding?.vesselVoyage || '—' },
+  ...stages.map(stage => ({
+    key: stage.label, width: 79 * stage.nodes.length,
+    title: () => h('div', { class: 'bill-stage-heading', style: { '--stage': stage.color } }, [
+      h('strong', stage.label), h('div', { class: 'bill-stage' }, stage.nodes.map(node =>
+        h('span', { title: 'title' in node ? node.title : node.label }, node.label))),
+    ]),
+    render: (row: BillOfLading) => renderStage(row, stage),
+  })),
+  { title: '签收进度', key: 'signedProgress', width: 125, render: row => {
+    if (!row.progress) return '—'
+    const signed = row.deliveredCount
+    return h('button', { class: 'w-full text-left text-xs tabular-nums', onClick: () => openDetail(row.billNo, 'signed') },
+      [`${signed} / ${row.shipmentCount} 票`, h('div', { class: 'bill-meter' },
+        [h('div', { style: { width: signed / row.shipmentCount * 100 + '%', background: signed === row.shipmentCount ? '#16a875' : 'var(--color-accent)' } })])])
+  } },
+]
+useWorkspaceRefresh(refreshBills, false)
 </script>
 
 <template>
   <div class="flex h-full min-h-0 flex-col gap-2">
-    <header class="flex min-w-0 shrink-0 items-center gap-2 overflow-x-auto pb-1">
+    <header class="workspace-filter-row flex min-w-0 shrink-0 items-center gap-2 overflow-x-auto pb-1">
       <h1 class="page-h2 mr-2 shrink-0 whitespace-nowrap">提单管理</h1>
-      <div class="w-64 min-w-48">
+      <span class="shrink-0 whitespace-nowrap text-sm tabular-nums text-[var(--color-muted)]">{{ total }} 个提单</span>
+      <NRadioGroup v-model:value="viewMode" size="small" class="shrink-0 whitespace-nowrap">
+        <NRadioButton value="list">列表</NRadioButton>
+        <NRadioButton value="progress">节点进度</NRadioButton>
+      </NRadioGroup>
+      <div class="min-w-48 flex-1">
         <NInput v-model:value="search" size="small" clearable placeholder="提单号／柜号／船名航次" aria-label="搜索提单" />
       </div>
       <div class="w-28 shrink-0">
@@ -413,13 +558,32 @@ const columns: DataTableColumns<BillOfLading> = [
       <div class="w-36 shrink-0">
         <NSelect v-model:value="destinationPort" :options="portOptions.destinations" size="small" filterable clearable placeholder="目的港" aria-label="目的港筛选" />
       </div>
-      <span class="ml-auto shrink-0 whitespace-nowrap text-sm text-[var(--color-muted)]">{{ total }} 个提单</span>
     </header>
     <p v-if="error" role="alert" class="text-sm text-red-600">{{ error }} <NButton text @click="load">重试</NButton></p>
     <div class="panel min-h-0 flex-1 overflow-hidden p-0">
-      <NDataTable :columns="columns" :data="items" :row-key="rowKey" :loading="loading" :scroll-x="1608" :bordered="false" size="small" flex-height class="h-full" />
+      <NDataTable
+        :columns="viewMode === 'progress' ? progressColumns : columns"
+        :data="items"
+        :row-key="rowKey"
+        :loading="loading"
+        :scroll-x="viewMode === 'progress' ? 1321 : 1738"
+        :bordered="false"
+        size="small"
+        sticky-expanded-rows
+        flex-height
+        class="h-full"
+      />
     </div>
-    <NPagination v-if="total > pageSize" v-model:page="page" :page-size="pageSize" :item-count="total" class="self-end" />
+    <footer v-if="viewMode === 'progress' || total > pageSize" class="flex flex-wrap items-center gap-2">
+      <div v-if="viewMode === 'progress'" class="flex items-center gap-4 text-xs text-secondary">
+        <span><b class="text-emerald-600">●</b> 全部有记录</span>
+        <span><b class="text-amber-500">●</b> 部分有记录</span>
+        <span><b class="text-rose-500">●</b> 查验中</span>
+        <span><b class="text-slate-400">●</b> 缺记录</span>
+        <span><b class="text-slate-400">○</b> 待更新</span>
+      </div>
+      <NPagination v-if="total > pageSize" v-model:page="page" :page-size="pageSize" :item-count="total" class="ml-auto" />
+    </footer>
   </div>
 
   <NDrawer :show="detailShow" :width="'min(860px, 100vw)'" :mask-closable="!bindingShow && !trackingShow" :close-on-esc="!bindingShow && !trackingShow" @update:show="closeDetail" @after-enter="scrollToContainer">
@@ -451,6 +615,9 @@ const columns: DataTableColumns<BillOfLading> = [
                   {{ customsLabel(phase.label, container.customs[phase.key]!) }}
                 </NTag>
               </template>
+              <NButton class="ml-auto" size="tiny" secondary @click="editContainer(container)">
+                {{ container.containerNo ? '修改柜号' : '补填柜号' }}
+              </NButton>
             </div>
             <dl v-if="Object.values(container.customs).some(Boolean)" class="grid gap-2 text-sm sm:grid-cols-2">
               <template v-for="phase in phases" :key="phase.key">
@@ -464,11 +631,17 @@ const columns: DataTableColumns<BillOfLading> = [
             <div class="overflow-x-auto">
               <table class="w-full text-left text-sm">
                 <thead class="text-[var(--color-muted)]">
-                  <tr><th class="px-2 py-1">运单号</th><th class="px-2 py-1">客户</th><th class="px-2 py-1">渠道</th><th class="px-2 py-1">派送仓</th><th class="px-2 py-1">明细状态</th><th class="px-2 py-1">最新内部轨迹</th></tr>
+                  <tr><th class="px-2 py-1">运单号</th><th v-if="focusedNode" class="px-2 py-1 whitespace-nowrap"><NTag closable size="small" @close="focusedNode = null">{{ nodeLabel }}</NTag></th><th class="px-2 py-1">客户</th><th class="px-2 py-1">渠道</th><th class="px-2 py-1">派送仓</th><th class="px-2 py-1">明细状态</th><th class="px-2 py-1">最新内部轨迹</th></tr>
                 </thead>
                 <tbody>
                   <tr v-for="row in container.shipments" :key="row.id" class="border-t border-[var(--color-border)]">
                     <td class="px-2 py-2 whitespace-nowrap"><NButton text type="primary" @click="openTracking(row.id)">{{ row.shipmentNo }}</NButton></td>
+                    <td v-if="focusedNode" class="px-2 py-2 whitespace-nowrap text-xs">
+                      <span v-if="row.milestones?.[focusedNode]" class="text-emerald-600">
+                        {{ row.milestones[focusedNode]?.time || '已记录' }}
+                      </span>
+                      <span v-else class="text-amber-600">暂无记录</span>
+                    </td>
                     <td class="px-2 py-2">{{ row.customer || '—' }}</td>
                     <td class="px-2 py-2 whitespace-nowrap">{{ row.channelNameZh || row.channelCode?.trim() || '—' }}</td>
                     <td class="px-2 py-2 whitespace-nowrap">{{ row.addressCode || '—' }}</td>
@@ -489,6 +662,31 @@ const columns: DataTableColumns<BillOfLading> = [
       </NSpin>
     </NDrawerContent>
   </NDrawer>
+
+  <NModal
+    :show="editingContainer !== null"
+    preset="card"
+    :title="editingContainer?.containerNo ? '修改柜号' : '补填柜号'"
+    :style="{ width: 'min(420px, calc(100vw - 2rem))' }"
+    :mask-closable="!savingContainer"
+    :close-on-esc="!savingContainer"
+    :closable="!savingContainer"
+    @update:show="show => { if (!show && !savingContainer) editingContainer = null }"
+  >
+    <form class="space-y-3" @submit.prevent="saveContainer">
+      <label class="block space-y-1">
+        <span class="text-sm">柜号</span>
+        <NInput v-model:value="containerNoInput" placeholder="输入集装箱号" :disabled="savingContainer" autofocus />
+      </label>
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="text-sm text-[var(--color-muted)]">应用到本组 {{ editingContainer?.shipmentCount }} 票运单</span>
+        <div class="flex gap-2">
+          <NButton :disabled="savingContainer" @click="editingContainer = null">取消</NButton>
+          <NButton type="primary" attr-type="submit" :loading="savingContainer" :disabled="!containerNoInput.trim()">保存</NButton>
+        </div>
+      </div>
+    </form>
+  </NModal>
 
   <NModal :show="bindingShow && !createVoyageShow" preset="card" title="绑定船名航次" :style="{ width: 'min(640px, calc(100vw - 2rem))' }" :mask-closable="!saving" :close-on-esc="!saving" :closable="!saving" @update:show="bindingShow = $event">
     <div class="space-y-3">
@@ -518,3 +716,33 @@ const columns: DataTableColumns<BillOfLading> = [
   <VoyageFormModal v-if="bindingShow" v-model:show="createVoyageShow" mode="create" :initial="null" :submitting="creatingVoyage" require-port-pair @submit="createVoyage" />
   <ShipmentTrackingDrawer v-model:show="trackingShow" :shipment="trackingShipment" @shipment-updated="refreshDetail" />
 </template>
+
+<style>
+.bill-stage-heading { text-align: center; font-size: 12px; }
+.bill-stage-heading strong {
+  display: block; border-top: 2px solid var(--stage); padding: 3px 0; margin-bottom: 4px;
+  background: color-mix(in srgb, var(--stage) 9%, transparent);
+}
+.bill-stage { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; text-align: center; }
+.bill-step { position: relative; display: grid; place-items: center; height: 36px; cursor: pointer; }
+.bill-step:not(:first-child)::before, .bill-step:not(:last-child)::after {
+  content: ''; position: absolute; top: 50%; width: 50%; border-top: 2px dashed var(--color-border);
+}
+.bill-step::before { left: 0; }
+.bill-step::after { right: 0; }
+.bill-step--done:has(+ .bill-step--done)::after, .bill-step--done + .bill-step--done::before {
+  border-top: 2px solid #74cbb0;
+}
+.bill-dot {
+  z-index: 1; display: grid; place-items: center; width: 15px; height: 15px; border-radius: 50%;
+  color: white; background: var(--color-elevated); border: 2px solid #abb5c3; font: bold 10px/1 sans-serif;
+}
+.bill-step--missing .bill-dot { background: #94a3b8; border-color: #94a3b8; }
+.bill-step--done .bill-dot { background: #16a875; border-color: #16a875; }
+.bill-step--partial .bill-dot { background: #f59e0b; border-color: #f59e0b; }
+.bill-step--inspection .bill-dot { background: #e14458; border-color: #e14458; }
+.bill-step:hover .bill-dot { box-shadow: 0 0 0 4px #8883; }
+.bill-step small { position: absolute; top: 26px; font: 10px/1.2 sans-serif; }
+.bill-meter { border-radius: 4px; background: var(--color-border); overflow: hidden; margin-top: 5px; }
+.bill-meter div { height: 5px; }
+</style>

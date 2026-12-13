@@ -74,6 +74,7 @@ def parse_elines_purpo_rows(
         port_calls.append(
             {
                 "portName": port_name,
+                "voyageNo": (row.get("voy") or "").strip() or None,
                 "sequence": len(port_calls) + 1,
                 "eta": _norm_time(row.get("arrDtlocCos")),
                 "ata": _norm_time(row.get("arrDtlocAct")),

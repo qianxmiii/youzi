@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useWorkspaceRefresh } from '@/composables/useWorkspaceRefresh'
 import { carrierVisible, displayCarrier } from '@/composables/useCarrierPrivacy'
 import CarrierVisibilityToggle from '@/components/common/CarrierVisibilityToggle.vue'
 import { Download, RefreshCw } from 'lucide-vue-next'
@@ -615,6 +616,7 @@ const shipmentColumns: DataTableColumns<VoyageShipment> = [
       ),
   },
 ]
+useWorkspaceRefresh(handleRefresh)
 </script>
 
 <template>
@@ -622,8 +624,9 @@ const shipmentColumns: DataTableColumns<VoyageShipment> = [
     <section class="vessel-schedules-filter panel">
       <div class="vessel-schedules-filter__fields">
         <label class="vessel-schedules-filter__field">
-          <span class="vessel-schedules-filter__label">Vessel Name</span>
+          <span class="vessel-schedules-filter__label">船名</span>
           <NSelect
+            size="small"
             v-model:value="selectedVesselName"
             :options="vesselNameOptions"
             filterable
@@ -634,8 +637,9 @@ const shipmentColumns: DataTableColumns<VoyageShipment> = [
           />
         </label>
         <label class="vessel-schedules-filter__field">
-          <span class="vessel-schedules-filter__label">Voyage</span>
+          <span class="vessel-schedules-filter__label">航次</span>
           <NSelect
+            size="small"
             v-model:value="selectedId"
             :options="voyageNoOptions"
             filterable
@@ -647,16 +651,18 @@ const shipmentColumns: DataTableColumns<VoyageShipment> = [
           />
         </label>
         <label class="vessel-schedules-filter__field vessel-schedules-filter__field--grow">
-          <span class="vessel-schedules-filter__label">Global Filter</span>
+          <span class="vessel-schedules-filter__label">当前航次筛选</span>
           <NInput
+            size="small"
             v-model:value="tableFilter"
-            placeholder="Port, carrier, or status..."
+            placeholder="港口、船公司或状态"
             clearable
           />
         </label>
         <label class="vessel-schedules-filter__field vessel-schedules-filter__field--grow">
           <span class="vessel-schedules-filter__label">搜索航次库</span>
           <NInput
+            size="small"
             v-model:value="search"
             placeholder="船名 / 航次 / 船名航次 / 船舶代码"
             clearable
@@ -666,24 +672,26 @@ const shipmentColumns: DataTableColumns<VoyageShipment> = [
       </div>
       <div class="vessel-schedules-filter__actions">
         <NButton
+          size="small"
           class="vessel-schedules-toolbar-btn"
           :loading="loading || detailLoading"
           @click="handleRefresh"
         >
           <RefreshCw class="vessel-schedules-toolbar-btn__icon" :stroke-width="ICON_STROKE" aria-hidden="true" />
-          Refresh
+          刷新
         </NButton>
         <NButton
+          size="small"
           class="vessel-schedules-toolbar-btn"
           :loading="exporting"
           :disabled="!detail"
           @click="handleExport"
         >
           <Download class="vessel-schedules-toolbar-btn__icon" :stroke-width="ICON_STROKE" aria-hidden="true" />
-          Export
+          导出
         </NButton>
         <NDropdown trigger="click" :options="moreMenuOptions" @select="handleMoreMenu">
-          <NButton class="vessel-schedules-toolbar-btn">更多</NButton>
+          <NButton size="small" class="vessel-schedules-toolbar-btn">更多</NButton>
         </NDropdown>
       </div>
       <input ref="fileInputRef" type="file" accept=".xlsx,.xls" class="hidden" @change="onImportFile" />
@@ -802,7 +810,7 @@ const shipmentColumns: DataTableColumns<VoyageShipment> = [
 .vessel-schedules-page {
   display: flex;
   flex-direction: column;
-  gap: 1.5rem;
+  gap: 0.625rem;
   padding-bottom: 0.5rem;
 }
 
@@ -811,13 +819,14 @@ const shipmentColumns: DataTableColumns<VoyageShipment> = [
   flex-wrap: wrap;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 1rem 1.25rem;
-  padding: 1rem 1.25rem;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  flex-shrink: 0;
 }
 
 .vessel-schedules-filter__fields {
   display: flex;
-  flex: 1;
+  flex: 1 1 min(100%, 46rem);
   flex-wrap: wrap;
   gap: 0.75rem 1rem;
   min-width: min(100%, 20rem);
@@ -826,13 +835,13 @@ const shipmentColumns: DataTableColumns<VoyageShipment> = [
 .vessel-schedules-filter__field {
   display: flex;
   flex-direction: column;
-  gap: 0.375rem;
-  min-width: 10rem;
+  gap: 0.25rem;
+  flex: 1 1 9rem;
+  min-width: 0;
 }
 
 .vessel-schedules-filter__field--grow {
-  flex: 1;
-  min-width: 12rem;
+  flex: 1.4 1 12rem;
 }
 
 .vessel-schedules-filter__label {

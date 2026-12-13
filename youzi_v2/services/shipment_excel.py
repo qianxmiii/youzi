@@ -25,6 +25,7 @@ from youzi_v2.internal_tracking import mask_internal_summary
 
 _CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "shipment_excel_columns.json"
 _COUNTRY_FORMATS = ("country_name", "country_code")
+_PRODUCT_NAME_FORMATS = {"product_zh": "zh", "product_en": "en"}
 _DATE_FORMATS = {"date_long": "yyyy-mm-dd", "date_short": "mm-dd"}
 _EXPORT_DATE_FIELDS = frozenset({"etd", "atd", "eta", "ata", "delivered_time", "latest_tracking_time"})
 
@@ -300,14 +301,43 @@ def shipment_export_formats(field: str) -> tuple[str, ...]:
         return _COUNTRY_FORMATS
     if field in _EXPORT_DATE_FIELDS:
         return tuple(_DATE_FORMATS)
+    if field == "product_name":
+        return tuple(_PRODUCT_NAME_FORMATS)
     return ()
+
+
+def _product_name_for_export(names: dict[str, str], output_format: str | None) -> str | None:
+    language = _PRODUCT_NAME_FORMATS.get(output_format or "")
+    if language:
+        return names.get(language) or None
+    return "\n".join(name for language in ("zh", "en") if (name := names.get(language))) or None
+
+
+def read_shipment_export_preview(data: bytes) -> dict[str, Any]:
+    """从已渲染的样表取出预览，保持列合并、换行和日期格式一致。"""
+    workbook = load_workbook(BytesIO(data), read_only=True)
+    try:
+        headers, *rows = workbook.active.iter_rows()
+        return {
+            "headers": [cell.value for cell in headers],
+            "rows": [
+                [
+                    (cell.value.strftime("%m-%d") if cell.number_format == "mm-dd" else cell.value.strftime("%Y-%m-%d"))
+                    if isinstance(cell.value, date) else cell.value
+                    for cell in row
+                ]
+                for row in rows
+            ],
+        }
+    finally:
+        workbook.close()
 
 
 def build_export_excel_bytes(
     items: list[dict[str, Any]], *, columns: list[dict[str, Any]] | None = None,
     channel_mapping: dict[str, str] | None = None,
     country_rows: list[dict[str, Any]] | None = None,
-    product_names: dict[str, str] | None = None,
+    product_names: dict[str, dict[str, str]] | None = None,
 ) -> bytes:
     """按标准列或所选模板导出。"""
     mapping = _load_mapping()
@@ -351,7 +381,8 @@ def build_export_excel_bytes(
         values = []
         for field, output_format in zip(fields, formats):
             if field == "product_name" and product_names is not None:
-                value = product_names.get(str(item.get("waybillId") or "").strip()) or None
+                names = product_names.get(str(item.get("waybillId") or "").strip(), {})
+                value = _product_name_for_export(names, output_format)
             else:
                 value = None if field in blank_fields else _export_cell_value(field, row, mapping)
             if value is not None and output_format in _COUNTRY_FORMATS:

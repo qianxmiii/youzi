@@ -54,11 +54,13 @@ const formatLabels: Record<ShipmentExportFormat, string> = {
   country_code: '国家代码',
   date_long: 'YYYY-MM-DD',
   date_short: 'MM-DD',
+  product_zh: '仅中文',
+  product_en: '仅英文',
 }
 const formatOptions = computed(() => new Map(props.fields.filter(({ formats }) => formats?.length)
   .map(({ field, formats }) => [
     field,
-    [{ label: '默认', value: 'default' }, ...formats.map((value) => ({ label: formatLabels[value], value }))],
+    [{ label: field === 'product_name' ? '中英文' : '默认', value: 'default' }, ...formats.map((value) => ({ label: formatLabels[value], value }))],
   ])))
 const fieldOptions = computed(() => {
   const pinnedFields = new Set(columns.value.filter(isPinned).map(({ field }) => field))

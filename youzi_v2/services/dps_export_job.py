@@ -164,9 +164,9 @@ def build_export_runner(
 
         return run_rename
 
-    if kind == "markSelf":
+    if kind in {"markSelf", "markSelfNoBarcode"}:
         def run_self(cb: ProgressCallback) -> tuple[bytes, str, str]:
-            return build_mark_self_download(repo, ids, progress_cb=cb)
+            return build_mark_self_download(repo, ids, include_barcode=kind == "markSelf", progress_cb=cb)
 
         return run_self
 

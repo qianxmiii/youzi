@@ -243,20 +243,18 @@ def query_order_products(
     return parse_order_product_body(body)
 
 
-def query_export_product_names(config_path: Path, waybill_ids: list[str]) -> dict[str, str]:
+def query_export_product_names(config_path: Path, waybill_ids: list[str]) -> dict[str, dict[str, str]]:
     """从查看产品使用的接口取品名，分别按语言去重。"""
     if not waybill_ids:
         return {}
 
-    def names_for(waybill_id: str) -> str:
+    def names_for(waybill_id: str) -> dict[str, str]:
         products = query_order_products(config_path, waybill_id)
-        lines = []
-        for field in ("cnName", "enName"):
+        by_language = {}
+        for language, field in (("zh", "cnName"), ("en", "enName")):
             names = (product[field].strip() for product in products)
-            line = ",".join(dict.fromkeys(name for name in names if name))
-            if line:
-                lines.append(line)
-        return "\n".join(lines)
+            by_language[language] = ",".join(dict.fromkeys(name for name in names if name))
+        return by_language
 
     names_by_id = {}
     batch_size = 4

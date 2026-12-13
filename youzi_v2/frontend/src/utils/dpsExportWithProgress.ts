@@ -8,6 +8,7 @@ export type DpsExportJobType =
   | 'markSplit'
   | 'markRename'
   | 'markSelf'
+  | 'markSelfNoBarcode'
   | 'packinglist'
   | 'warehouseform'
   | 'warehouseEntry'
@@ -105,6 +106,7 @@ export const DPS_EXPORT_TITLES: Record<DpsExportJobType, string> = {
   markSplit: '唛头（拆分）',
   markRename: '唛头（重命名）',
   markSelf: '唛头（自生成）',
+  markSelfNoBarcode: '唛头（自生成·无条形码）',
   packinglist: '箱单发票',
   warehouseform: '排仓单',
   warehouseEntry: '进仓单',

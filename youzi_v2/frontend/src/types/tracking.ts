@@ -4,6 +4,8 @@ export interface TrackingLog {
   trackingTime: string
   trackingDesc: string
   createdTime: string
+  dpsNodeId?: string | null
+  dpsStatus?: string | null
 }
 
 export interface TrackingLogListResponse {

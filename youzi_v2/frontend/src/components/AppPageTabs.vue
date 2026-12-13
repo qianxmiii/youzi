@@ -1,11 +1,18 @@
 <script setup lang="ts">
 import { X } from 'lucide-vue-next'
+import { watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ICON_STROKE } from '@/constants/icons'
 import { usePageTabs } from '@/composables/usePageTabs'
+import { ORDER_FLOW_MODULE, useModuleSettings } from '@/composables/useModuleSettings'
 
 const router = useRouter()
 const { tabs, activeKey, activateTab, closeTab, closeAll } = usePageTabs()
+const { modules, isModuleEnabled } = useModuleSettings()
+
+watch(modules, (items) => {
+  if (items && !isModuleEnabled(ORDER_FLOW_MODULE)) closeTab('/order-flow', router)
+}, { immediate: true })
 
 function onClose(key: string, event: MouseEvent) {
   event.stopPropagation()

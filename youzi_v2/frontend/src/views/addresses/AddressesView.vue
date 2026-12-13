@@ -250,7 +250,7 @@ const columns: DataTableColumns<Address> = [
         : '—',
   },
   { title: '国家', key: 'countryCode', width: 64 },
-  { title: '邮编', key: 'postalCode', width: 112 },
+  { title: '邮编', key: 'postalCode', width: 112, className: 'font-mono font-medium' },
   { title: '州省', key: 'state', width: 120, ellipsis: { tooltip: true } },
   { title: '城市', key: 'city', width: 158, ellipsis: { tooltip: true } },
   {
@@ -286,24 +286,22 @@ const columns: DataTableColumns<Address> = [
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 w-full flex-col gap-4">
-    <div class="flex flex-wrap items-start justify-between gap-3">
-      <div>
+  <div class="flex h-full min-h-0 w-full flex-col gap-2">
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-3">
         <h2 class="page-h2">地址簿</h2>
-        <p class="mt-1 text-xs text-[var(--color-muted)]">
-          平台仓库地址（AMZ / WFS / TikTok）；共 {{ total }} 条 · 支持 Excel 导入/导出
-        </p>
+        <span class="text-sm tabular-nums text-[var(--color-muted)]">共 {{ total }} 条</span>
       </div>
-      <NSpace>
-        <NButton size="small" class="w-24" @click="downloadTemplate">下载模板</NButton>
-        <NButton size="small" class="w-24" :loading="importing" @click="triggerImport">导入 Excel</NButton>
-        <NButton size="small" class="w-24" :loading="exporting" @click="handleExport">导出 Excel</NButton>
-        <NButton size="small" class="w-24" type="primary" @click="openCreate">新增地址</NButton>
+      <NSpace size="small">
+        <NButton size="small" @click="downloadTemplate">下载模板</NButton>
+        <NButton size="small" :loading="importing" @click="triggerImport">导入 Excel</NButton>
+        <NButton size="small" :loading="exporting" @click="handleExport">导出 Excel</NButton>
+        <NButton size="small" type="primary" @click="openCreate">新增地址</NButton>
       </NSpace>
       <input ref="fileInputRef" type="file" accept=".xlsx,.xls" class="hidden" @change="onFileSelected" />
     </div>
 
-    <div class="panel grid shrink-0 grid-cols-[7rem_10rem_minmax(12rem,1fr)] items-center gap-2 p-3">
+    <div class="workspace-filter-row panel grid shrink-0 sm:grid-cols-[7rem_10rem_minmax(0,1fr)] items-center gap-2 px-3 py-2">
       <NSelect
         v-model:value="filterType"
         :options="typeOptions"

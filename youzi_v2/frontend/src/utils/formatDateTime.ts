@@ -59,6 +59,7 @@ function toDate(value: string | number | Date | null | undefined): Date | null {
 
 /** 日期展示：YYYY-MM-DD */
 export function formatDateYmd(value: string | number | Date | null | undefined): string {
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value.trim())) return value.trim()
   const d = toDate(value)
   if (!d) return '—'
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`

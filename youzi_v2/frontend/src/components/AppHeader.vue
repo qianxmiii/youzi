@@ -12,9 +12,11 @@ import CarrierVisibilityToggle from '@/components/common/CarrierVisibilityToggle
 import { ChevronLeft } from 'lucide-vue-next'
 import { ICON_STROKE } from '@/constants/icons'
 import { useSidebarCollapsed } from '@/composables/useSidebarCollapsed'
+import { ORDER_FLOW_MODULE, useModuleSettings } from '@/composables/useModuleSettings'
 
 const route = useRoute()
 const { collapsed, toggle } = useSidebarCollapsed()
+const { isModuleEnabled } = useModuleSettings()
 const apiOk = ref<boolean | null>(null)
 
 const title = computed(() => (route.meta.title as string) || '工作台')
@@ -66,7 +68,7 @@ onMounted(async () => {
 
     <div class="relative z-20 flex shrink-0 items-center gap-2 justify-self-end">
       <AppRunningTasks />
-      <AppOrderFlowBell />
+      <AppOrderFlowBell v-if="isModuleEnabled(ORDER_FLOW_MODULE)" />
       <AppTodoBell />
       <AppMessageBell />
       <CarrierVisibilityToggle />

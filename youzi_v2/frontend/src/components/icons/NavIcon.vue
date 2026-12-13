@@ -6,9 +6,11 @@ import {
   BarChart3,
   BookOpen,
   Calculator,
+  CalendarClock,
   CircleDollarSign,
   ClipboardCheck,
   Clock,
+  createLucideIcon,
   Download,
   FileText,
   Globe,
@@ -31,6 +33,12 @@ import { ICON_STROKE_NAV } from '@/constants/icons'
 
 const props = defineProps<{ name: string }>()
 
+const SquareKanbanPlus = createLucideIcon('square-kanban-plus', [
+  ['rect', { x: '3', y: '3', width: '18', height: '18', rx: '2' }],
+  ['path', { d: 'M8 7v9M12 7v4M16 7v2' }],
+  ['path', { d: 'M13 15h6m-3-3v6' }],
+])
+
 const ICONS: Record<string, FunctionalComponent<LucideProps>> = {
   'group-workbench': LayoutGrid,
   'group-quote': CircleDollarSign,
@@ -45,6 +53,7 @@ const ICONS: Record<string, FunctionalComponent<LucideProps>> = {
   box: Package,
   quote: FileText,
   layers: Layers,
+  'square-kanban-plus': SquareKanbanPlus,
   calc: Calculator,
   book: BookOpen,
   pin: MapPin,
@@ -56,6 +65,7 @@ const ICONS: Record<string, FunctionalComponent<LucideProps>> = {
   users: Users,
   approval: ClipboardCheck,
   clock: Clock,
+  'calendar-clock': CalendarClock,
   globe: Globe,
   settings: Settings,
   star: Star,

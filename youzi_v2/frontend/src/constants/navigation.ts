@@ -5,6 +5,7 @@ export interface NavItem {
   icon: string
   badge?: string
   children?: NavItem[]
+  module?: string
 }
 
 export interface NavGroup {
@@ -45,9 +46,10 @@ export const navGroups: NavGroup[] = [
     label: '运单中心',
     icon: 'group-shipment',
     items: [
-      { name: '订单流转', to: '/order-flow', icon: 'workflow' },
+      { name: '订单流转', to: '/order-flow', icon: 'workflow', module: 'order-flow' },
       { name: '港前运单', to: '/shipments/pre-port', icon: 'box' },
       { name: '在途运单', to: '/shipments', icon: 'truck' },
+      { name: '客户导出', to: '/shipments/customer-export', icon: 'download' },
       { name: '异常跟踪', to: '/shipment-exceptions', icon: 'alert' },
       { name: '催款管理', to: '/shipments/payment-reminders', icon: 'wallet' },
       { name: '运单分组', to: '/shipment-groups', icon: 'layers' },
@@ -83,7 +85,9 @@ export const navGroups: NavGroup[] = [
     icon: 'group-system',
     items: [
       { name: '码表', to: '/admin', icon: 'book' },
-      { name: '时效规则', to: '/admin/attention-rules', icon: 'settings' },
+      { name: '模块管理', to: '/admin/modules', icon: 'square-kanban-plus' },
+      { name: '数据待处理', to: '/admin/data-issues', icon: 'alert' },
+      { name: '时效规则', to: '/admin/attention-rules', icon: 'calendar-clock' },
       { name: '计划任务', to: '/scheduled-tasks', icon: 'clock' },
       { name: '显示设置', to: '/display-settings', icon: 'globe' },
     ],

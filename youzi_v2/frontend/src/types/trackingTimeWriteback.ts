@@ -5,14 +5,18 @@ export type TrackingTimeReviewAction =
   | 'reject'
   | 'approve'
 
+export type TrackingTimeDateDirection = 'earlier' | 'same' | 'later'
+export const CARRIER_DELIVERY_SOURCE = 'carrier_delivery_date'
+
 export interface TrackingTimeCandidate {
   id: string
   shipmentId: string
   fieldName: string
-  /** 推荐写入正式字段的时间（冲突时为预计送仓） */
+  /** 推荐写入正式字段的日期或时间 */
   candidateValue: string
-  /** 对照时间（冲突时为签收节点事件时间） */
+  /** 对照轨迹的日期或时间 */
   compareValue: string
+  dateDifferenceDays?: number | null
   recommendedSource: string
   compareSource: string
   sourceTrackId: string

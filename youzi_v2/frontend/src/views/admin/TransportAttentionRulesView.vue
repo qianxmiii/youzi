@@ -33,22 +33,25 @@ async function save() {
 </script>
 
 <template>
-  <div class="p-5 space-y-5">
+  <div class="gap-2 overflow-y-auto">
     <div class="flex items-center justify-between">
-      <h1 class="page-h2">后台管理 · 时效规则</h1>
-      <NButton type="primary" :loading="busy" @click="save">保存并重新计算</NButton>
+      <h1 class="page-h2">时效规则</h1>
+      <NButton size="small" type="primary" :loading="busy" @click="save">保存并重新计算</NButton>
     </div>
-    <p class="text-sm text-secondary">统一按自然日计算，超过阈值才进入对应等级。主要关注覆盖次要关注；有未关闭人工异常的运单不进入运输关注。</p>
     <NSpin :show="busy">
-      <div class="panel p-4 space-y-4">
-        <div class="grid grid-cols-3 gap-4 text-sm font-medium"><span>关注规则</span><span>次要关注：超过天数</span><span>主要关注：超过天数</span></div>
-        <div v-for="(pair, key) in rules" :key="key" class="grid grid-cols-3 items-center gap-4">
+      <div class="panel divide-y divide-[var(--color-border)] px-3">
+        <div class="grid grid-cols-3 gap-3 py-3 text-sm font-medium"><span>关注规则</span><span>次要关注 · 超过（天）</span><span>主要关注 · 超过（天）</span></div>
+        <div v-for="(pair, key) in rules" :key="key" class="grid grid-cols-3 items-center gap-3 py-2 text-sm">
           <span>{{ labels[key] || key }}</span>
-          <NInputNumber v-model:value="pair[0]" :min="0" :max="364" :precision="0" :disabled="busy" />
-          <NInputNumber v-model:value="pair[1]" :min="1" :max="365" :precision="0" :disabled="busy" />
+          <NInputNumber size="small" v-model:value="pair[0]" :min="0" :max="364" :precision="0" :disabled="busy" />
+          <NInputNumber size="small" v-model:value="pair[1]" :min="1" :max="365" :precision="0" :disabled="busy" />
         </div>
       </div>
     </NSpin>
-    <p class="text-sm text-secondary">缺少起算时间时不推测时长。内部轨迹只看记录时间，不看承运商轨迹或同步时间。全程运输时效继续在渠道的时效设置中维护。</p>
+    <details class="text-sm text-secondary">
+      <summary class="cursor-pointer">计算规则</summary>
+      <p class="mt-2">按自然日计算，超过阈值才进入对应等级。主要关注覆盖次要关注，有未关闭人工异常的运单不进入运输关注。</p>
+      <p>缺少起算时间时不推测时长。内部轨迹按记录时间计算。全程运输时效在渠道设置中维护。</p>
+    </details>
   </div>
 </template>

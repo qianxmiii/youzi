@@ -49,6 +49,7 @@ const initialSearch = String(
 ).trim()
 const search = ref(initialSearch)
 const filterVipOnly = ref(false)
+const addingCustomer = ref(false)
 const newName = ref('')
 const newCustomerLang = ref<CustomerLang>('zh')
 const newNote = ref('')
@@ -450,15 +451,16 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 flex-col gap-3">
-    <div class="flex flex-wrap items-start justify-between gap-3">
-      <div>
+  <div class="flex h-full min-h-0 flex-col gap-2">
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-3">
         <h2 class="page-h2">客户管理</h2>
-        <p class="text-xs text-zinc-500">
-          运单用户名为同步键；可直接修改客户名，有关联运单时会询问是否同步更新运单。客户语言用于 UPS/FedEx 等官网跳转。
-        </p>
+        <span class="text-sm tabular-nums text-[var(--color-muted)]">共 {{ total }} 位客户</span>
       </div>
       <NSpace size="small">
+        <NButton size="small" :aria-expanded="addingCustomer" @click="addingCustomer = !addingCustomer">
+          {{ addingCustomer ? '收起录入' : '手动添加' }}
+        </NButton>
         <NButton size="small" :loading="exporting" @click="handleExport">导出 Excel</NButton>
         <NButton size="small" type="primary" :loading="syncing" @click="handleSync">
           从运单同步客户
@@ -466,8 +468,8 @@ onMounted(async () => {
       </NSpace>
     </div>
 
-    <div class="panel shrink-0 px-3 py-3">
-      <div class="mb-2 text-xs text-zinc-400">手动添加客户</div>
+    <div v-if="addingCustomer" class="panel shrink-0 px-3 py-2">
+      <div class="mb-2 text-xs text-[var(--color-muted)]">运单用户名用于同步，客户语言用于 UPS / FedEx 官网跳转。</div>
       <NSpace align="center" wrap>
         <NInput
           v-model:value="newName"
@@ -496,7 +498,7 @@ onMounted(async () => {
     </div>
 
     <div class="panel flex min-h-0 flex-1 flex-col gap-2 px-3 py-2">
-      <div class="flex flex-wrap items-center gap-2">
+      <div class="workspace-filter-row flex flex-wrap items-center gap-2">
         <NInput
           v-model:value="search"
           placeholder="搜索用户名 / 备注"

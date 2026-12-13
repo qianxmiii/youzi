@@ -377,11 +377,11 @@ onActivated(() => {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 flex-col gap-3">
-    <div class="flex flex-wrap items-start justify-between gap-3">
-      <div>
-        <h2 class="page-h2">客户地址簿</h2>
-        <p class="text-xs text-zinc-500">客户自己的收货地址。数据只保存在本机数据库。</p>
+  <div class="flex h-full min-h-0 flex-col gap-2">
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-3">
+        <h2 class="page-h2" title="客户收货地址仅保存在本机数据库">客户地址簿</h2>
+        <span class="text-sm tabular-nums text-[var(--color-muted)]">共 {{ total }} 条</span>
       </div>
       <NSpace size="small">
         <NButton size="small" @click="handleTemplate">下载模板</NButton>
@@ -399,8 +399,8 @@ onActivated(() => {
       @change="onImportFile"
     />
 
-    <div class="panel shrink-0 px-3 py-3">
-      <div class="flex flex-wrap items-center gap-2">
+    <div class="panel shrink-0 px-3 py-2">
+      <div class="workspace-filter-row flex flex-wrap items-center gap-2">
         <NSelect
           v-model:value="filterCustomer"
           class="customer-address-filter customer-address-filter--customer"

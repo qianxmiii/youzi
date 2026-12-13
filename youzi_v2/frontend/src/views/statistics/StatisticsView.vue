@@ -601,60 +601,56 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="scrollbar-subtle flex h-full min-h-0 w-full flex-col gap-4 overflow-y-auto">
-    <div class="flex flex-wrap items-start justify-between gap-3">
-      <div>
-        <h2 class="page-h2">统计管理</h2>
-        <p class="mt-1 text-xs text-[var(--color-muted)]">
-          运输时效分析：海运时效、到港后送仓、全程时效与送仓偏差；默认按 ATD 口径筛选。
-        </p>
-      </div>
-      <NButton
-        size="small"
-        :loading="loading || loadingDetails"
-        @click="handleRefresh"
-      >
-        刷新
-      </NButton>
-    </div>
-
-    <section class="panel p-4">
-      <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-4 2xl:grid-cols-7">
-        <div>
-          <p class="mb-1 text-[10px] text-[var(--color-muted)]">开始日期</p>
-          <NDatePicker v-model:value="dateFromTs" type="date" clearable class="w-full" />
-        </div>
-        <div>
-          <p class="mb-1 text-[10px] text-[var(--color-muted)]">结束日期</p>
-          <NDatePicker v-model:value="dateToTs" type="date" clearable class="w-full" />
-        </div>
-        <div>
-          <p class="mb-1 text-[10px] text-[var(--color-muted)]">时间口径</p>
-          <NSelect v-model:value="dateBasis" :options="dateBasisOptions" />
-        </div>
-        <div>
-          <p class="mb-1 text-[10px] text-[var(--color-muted)]">渠道</p>
-          <NSelect v-model:value="channelCode" :options="channelOptions" clearable filterable />
-        </div>
-        <div>
-          <p class="mb-1 text-[10px] text-[var(--color-muted)]">承运商</p>
-          <span v-if="!carrierVisible">***</span>
-          <NSelect v-else v-model:value="carrierCode" :options="carrierOptions" clearable filterable />
-        </div>
-        <div>
-          <p class="mb-1 text-[10px] text-[var(--color-muted)]">客户</p>
-          <NSelect v-model:value="customer" :options="customerOptions" clearable filterable />
-        </div>
-        <div>
-          <p class="mb-1 text-[10px] text-[var(--color-muted)]">目的港</p>
-          <NInput v-model:value="destinationPortCode" clearable placeholder="目的港代码" />
-        </div>
-      </div>
-      <div class="mt-3 flex flex-wrap gap-2">
+  <div class="scrollbar-subtle flex h-full min-h-0 w-full flex-col gap-2 overflow-y-auto">
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-2">
+      <h2 class="page-h2">统计管理</h2>
+      <div class="flex flex-wrap gap-2">
         <NButton type="primary" size="small" :loading="loading" @click="handleSearch">查询</NButton>
         <NButton size="small" :disabled="loading" @click="handleReset">重置</NButton>
         <NButton size="small" :loading="exporting" @click="handleExport">导出 CSV</NButton>
+
+        <NButton
+          size="small"
+          :loading="loading || loadingDetails"
+          @click="handleRefresh"
+        >
+          刷新
+        </NButton>
       </div>
+    </div>
+    <section class="panel shrink-0 px-3 py-2">
+      <div class="workspace-filter-row grid grid-cols-[repeat(auto-fit,minmax(min(100%,9rem),1fr))] gap-2">
+        <div>
+          <p class="mb-1 text-xs text-[var(--color-muted)]">开始日期</p>
+          <NDatePicker size="small" v-model:value="dateFromTs" type="date" clearable class="w-full" />
+        </div>
+        <div>
+          <p class="mb-1 text-xs text-[var(--color-muted)]">结束日期</p>
+          <NDatePicker size="small" v-model:value="dateToTs" type="date" clearable class="w-full" />
+        </div>
+        <div>
+          <p class="mb-1 text-xs text-[var(--color-muted)]">时间口径</p>
+          <NSelect size="small" v-model:value="dateBasis" :options="dateBasisOptions" />
+        </div>
+        <div>
+          <p class="mb-1 text-xs text-[var(--color-muted)]">渠道</p>
+          <NSelect size="small" v-model:value="channelCode" :options="channelOptions" clearable filterable />
+        </div>
+        <div>
+          <p class="mb-1 text-xs text-[var(--color-muted)]">承运商</p>
+          <span v-if="!carrierVisible">***</span>
+          <NSelect size="small" v-else v-model:value="carrierCode" :options="carrierOptions" clearable filterable />
+        </div>
+        <div>
+          <p class="mb-1 text-xs text-[var(--color-muted)]">客户</p>
+          <NSelect size="small" v-model:value="customer" :options="customerOptions" clearable filterable />
+        </div>
+        <div>
+          <p class="mb-1 text-xs text-[var(--color-muted)]">目的港</p>
+          <NInput size="small" v-model:value="destinationPortCode" clearable placeholder="目的港代码" />
+        </div>
+      </div>
+
     </section>
 
     <NAlert v-if="truncated" type="warning" :bordered="false">
@@ -667,7 +663,7 @@ onMounted(async () => {
         <NTabs v-model:value="activeTab" type="line" animated>
           <NTabPane name="overview" tab="总览">
             <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
-              <article v-for="item in overviewKpis" :key="item.label" class="panel p-4">
+              <article v-for="item in overviewKpis" :key="item.label" class="panel px-3 py-2">
                 <p class="text-xs text-[var(--color-muted)]">{{ item.label }}</p>
                 <p class="mt-1 text-lg font-semibold tabular-nums text-[var(--color-fg-emphasis)]">
                   {{ item.value }}
@@ -684,7 +680,7 @@ onMounted(async () => {
               </article>
             </div>
 
-            <div class="mt-4 grid gap-4 xl:grid-cols-2">
+            <div class="mt-2 grid gap-2 xl:grid-cols-2">
               <section class="panel p-4">
                 <h3 class="mb-3 text-sm font-medium text-[var(--color-fg-emphasis)]">渠道全程时效排行</h3>
                 <ul v-if="analysis.overview.channelRanking.length" class="space-y-2 text-xs">

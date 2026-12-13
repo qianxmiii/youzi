@@ -580,7 +580,7 @@ const columns = computed<DataTableColumns<QuoteOpportunity>>(() => [
   },
   { title: '报价日', key: 'quoteDate', width: 104, render: (r) => r.quoteDate || '—' },
   { title: '截止日', key: 'deadlineDate', width: 104, render: (r) => r.deadlineDate || '—' },
-  { title: '下次跟进', key: 'nextFollowupDate', width: 104, render: (r) => r.nextFollowupDate || '—' },
+  { title: '下次跟进', key: 'nextFollowupDate', width: 104, className: 'font-semibold tabular-nums text-[var(--color-accent-text)]', render: (r) => r.nextFollowupDate || '—' },
   {
     title: '跟进',
     key: 'followupCount',
@@ -643,14 +643,16 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 flex-col gap-3 p-4">
-    <div class="flex shrink-0 flex-wrap items-end justify-between gap-3">
-      <div>
+  <div class="flex h-full min-h-0 flex-col gap-2">
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-2">
+      <div class="flex items-center gap-3">
         <h1 class="page-h2">报价跟进</h1>
-        <p class="mt-1 text-sm text-zinc-500">记录报价机会、跟进沟通与报价版本变化</p>
+        <span class="text-sm tabular-nums text-[var(--color-muted)]">共 {{ total }} 条</span>
       </div>
-      <NButton size="small" @click="openCreate">手动填写</NButton>
-      <NButton type="primary" size="small" @click="openPaste">新增报价</NButton>
+      <div class="flex gap-2">
+        <NButton size="small" @click="openCreate">手动填写</NButton>
+        <NButton type="primary" size="small" @click="openPaste">新增报价</NButton>
+      </div>
     </div>
 
     <div class="quote-followup-filters panel shrink-0 px-3 py-2">

@@ -1,3 +1,4 @@
+import { invalidateWorkspace } from '@/composables/useWorkspaceRefresh'
 import { FetchError, ofetch, type $Fetch, type FetchOptions, type FetchRequest, type ResponseType } from 'ofetch'
 
 function userFacingRequestMessage(error: FetchError): string {
@@ -39,6 +40,12 @@ function withReadableErrors(fetcher: $Fetch): $Fetch {
 }
 
 export const api = withReadableErrors(ofetch.create({
+  onResponse({ request, options, response }) {
+    if (!response.ok || !/^(POST|PUT|PATCH|DELETE)$/i.test(options.method || '')) return
+    const path = (typeof request === 'string' ? request : request.url).split('?')[0]
+    if (/\/api\/v1\/(shipments|commerce-marks|shipment-groups|shipment-sla-alerts|shipment-exception-followups|shipment-tracking-time-candidates|bills-of-lading|vessel-schedules|channels|admin\/code-tables)(\/|$)/.test(path)
+      && !/\/([^/]*preview|export|export-templates|download-dps-packinglist)(\/|$)/.test(path)) invalidateWorkspace()
+  },
   baseURL: import.meta.env.VITE_API_BASE || '',
 }))
 

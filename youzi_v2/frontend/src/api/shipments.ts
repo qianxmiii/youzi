@@ -40,6 +40,12 @@ export interface ShipmentChannelFilterOption {
   nameZh: string
 }
 
+export function signDpsOrders(ids: string[]) {
+  return api<{ count: number }>('/api/v1/shipments/sign', {
+    method: 'POST', body: { ids }, retry: 0,
+  })
+}
+
 export interface ShipmentRouteStatusOption {
   code: string
   nameZh: string
@@ -264,6 +270,17 @@ export async function getShipmentTrackingLogs(
   })
 }
 
+export function getShipmentTrackingMilestones(shipmentId: string) {
+  return api<BillShipmentMilestones>(`/api/v1/shipments/${encodeURIComponent(shipmentId)}/tracking-milestones`)
+}
+
+export function deleteShipmentTrackingLog(shipmentId: string, logId: string) {
+  return api<{ refreshed: boolean }>(
+    `/api/v1/shipments/${encodeURIComponent(shipmentId)}/tracking-logs/${encodeURIComponent(logId)}`,
+    { method: 'DELETE', retry: 0, timeout: 120_000 },
+  )
+}
+
 export async function getShipmentCarrierTrackingLogs(
   shipmentId: string,
   params?: { limit?: number; offset?: number },
@@ -453,7 +470,7 @@ export interface ShipmentExportColumn {
   format?: ShipmentExportFormat | null
 }
 
-export type ShipmentExportFormat = 'country_name' | 'country_code' | 'date_long' | 'date_short'
+export type ShipmentExportFormat = 'country_name' | 'country_code' | 'date_long' | 'date_short' | 'product_zh' | 'product_en'
 
 export interface ShipmentExportField {
   field: string
@@ -482,6 +499,22 @@ export class UnmappedExportChannelsError extends Error {
   constructor(readonly channels: (ShipmentExportChannelOption & { count: number })[]) {
     super('有渠道未映射')
   }
+}
+
+export interface ShipmentExportPreview {
+  templateName: string
+  total: number
+  customer: string | null
+  headers: string[]
+  rows: (string | number | boolean | null)[][]
+  unmappedChannels: (ShipmentExportChannelOption & { count: number })[]
+  blockReason: string | null
+}
+
+export function previewShipmentsExcel(params: ListShipmentsParams, templateId: string) {
+  return api<ShipmentExportPreview>('/api/v1/shipments/export', {
+    query: { ...buildShipmentListQuery(params), templateId, preview: 'true' },
+  })
 }
 
 export function listShipmentExportTemplates() {
@@ -605,7 +638,7 @@ export interface ShipmentDpsRouteStatusSyncResult {
   errors?: string[]
 }
 
-/** 按 waybillId 拉 DPS 明细状态接口（轻量）；不传则更新全部有 waybillId 的运单 */
+/** 按 waybillId 拉取 DPS 明细，未指定时仅同步有 waybillId 的未签收运单。 */
 export function parseDownloadFilename(disposition: string | null): string {
   if (!disposition) return '货箱数据.zip'
   const star = disposition.match(/filename\*=UTF-8''([^;]+)/i)
@@ -855,8 +888,27 @@ export async function recalculateShipmentTrackingTimes(
   })
 }
 
+export function recalculatePendingCarrierDeliveries(): Promise<{
+  checked: number
+  filled: number
+  matched: number
+  conflicts: number
+}> {
+  return api('/api/v1/shipment-tracking-time-candidates/recalculate-carrier-deliveries', {
+    method: 'POST',
+  })
+}
+
 export async function listPendingTrackingTimeReviews(
-  params?: { limit?: number; offset?: number; carrierCode?: string },
+  params?: {
+    shipmentNo?: string
+    limit?: number
+    offset?: number
+    carrierCode?: string
+    dateDirection?: import('@/types/trackingTimeWriteback').TrackingTimeDateDirection
+    minDifferenceDays?: number
+    maxDifferenceDays?: number
+  },
 ): Promise<{
   items: TrackingTimeCandidate[]
   total: number
@@ -867,6 +919,10 @@ export async function listPendingTrackingTimeReviews(
   if (params?.limit != null) q.limit = String(params.limit)
   if (params?.offset != null) q.offset = String(params.offset)
   if (params?.carrierCode?.trim()) q.carrierCode = params.carrierCode.trim()
+  if (params?.shipmentNo) q.shipmentNo = params.shipmentNo
+  if (params?.dateDirection) q.dateDirection = params.dateDirection
+  if (params?.minDifferenceDays != null) q.minDifferenceDays = String(params.minDifferenceDays)
+  if (params?.maxDifferenceDays != null) q.maxDifferenceDays = String(params.maxDifferenceDays)
   return api('/api/v1/shipment-tracking-time-candidates/pending', { query: q })
 }
 
@@ -885,7 +941,7 @@ export async function reviewTrackingTimeCandidate(
 
 export async function batchReviewTrackingTimeCandidates(body: {
   ids: string[]
-  action: 'use_expected_delivery' | 'use_signed_track' | 'reject'
+  action: 'use_expected_delivery' | 'approve' | 'use_signed_track' | 'reject'
 }): Promise<{ ok: number; failed: number; errors: string[] }> {
   return api('/api/v1/shipment-tracking-time-candidates/batch-review', {
     method: 'POST',
@@ -912,3 +968,4 @@ export function syncTodayTransitShipmentsFromDps() { return trackTask('在途运
 export function syncShipmentsFromDps(shipmentNos: string[]) { return trackTask('运单 · 更新选中运单', (taskId) => syncShipmentsFromDpsRequest(shipmentNos, taskId)) }
 
 export function syncShipmentsRouteStatusFromDps(shipmentNos?: string[]) { return trackTask('运单 · 更新明细状态', (taskId) => syncShipmentsRouteStatusFromDpsRequest(shipmentNos, taskId)) }
+import type { BillShipmentMilestones } from '@/constants/billMilestones'

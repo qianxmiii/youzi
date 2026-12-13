@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { useWorkspaceRefresh } from '@/composables/useWorkspaceRefresh'
 import { ChevronDown, ChevronLeft } from 'lucide-vue-next'
 import { NTooltip } from 'naive-ui'
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import NavIcon from '@/components/icons/NavIcon.vue'
 import { ICON_STROKE, ICON_STROKE_NAV } from '@/constants/icons'
@@ -12,6 +13,7 @@ import { usePendingPaymentReminderCount } from '@/composables/usePendingPaymentR
 import { usePendingShipmentSlaAlertCount } from '@/composables/usePendingShipmentSlaAlertCount'
 import { usePendingTrackingTimeReviewCount } from '@/composables/usePendingTrackingTimeReviewCount'
 import { useSidebarCollapsed } from '@/composables/useSidebarCollapsed'
+import { ORDER_FLOW_MODULE, useModuleSettings } from '@/composables/useModuleSettings'
 
 const route = useRoute()
 const { collapsed, toggle } = useSidebarCollapsed()
@@ -24,22 +26,27 @@ const { pendingPaymentReminderCount, refreshPendingPaymentReminderCount } =
   usePendingPaymentReminderCount()
 const { orderFlowTodoCount, refreshOrderFlowTodoCount } = useOrderFlowTodoCount()
 
-let orderFlowTimer: ReturnType<typeof setInterval> | null = null
+const { isModuleEnabled } = useModuleSettings()
+const visibleGroups = computed(() => navGroups
+  .map((group) => ({ ...group, items: group.items.filter((item) => !item.module || isModuleEnabled(item.module)) }))
+  .filter((group) => group.items.length))
 
-onMounted(() => {
+function refreshCounts() {
   void refreshPendingTrackingTimeReviewCount()
   void refreshPendingShipmentSlaAlertCount()
   void refreshPendingPaymentReminderCount()
-  void refreshOrderFlowTodoCount()
-  orderFlowTimer = setInterval(() => void refreshOrderFlowTodoCount(), 60000)
-})
+}
+onMounted(refreshCounts)
 
-onUnmounted(() => {
-  if (orderFlowTimer) clearInterval(orderFlowTimer)
-})
+watch(() => isModuleEnabled(ORDER_FLOW_MODULE), (enabled, _, onCleanup) => {
+  if (!enabled) return
+  void refreshOrderFlowTodoCount()
+  const timer = setInterval(() => void refreshOrderFlowTodoCount(), 60000)
+  onCleanup(() => clearInterval(timer))
+}, { immediate: true })
 
 const flatItems = computed(() =>
-  navGroups.flatMap((g) => g.items.flatMap((item) => (item.children?.length ? item.children : [item]))),
+  visibleGroups.value.flatMap((g) => g.items.flatMap((item) => (item.children?.length ? item.children : [item]))),
 )
 
 const settingsMenuOpen = ref(true)
@@ -66,7 +73,7 @@ function isActive(path: string) {
 }
 
 function groupHasActiveItem(groupLabel: string) {
-  const group = navGroups.find((g) => g.label === groupLabel)
+  const group = visibleGroups.value.find((g) => g.label === groupLabel)
   return (
     group?.items.some((item) => leafItems(item).some((leaf) => isActive(leaf.to))) ?? false
   )
@@ -113,6 +120,7 @@ function groupPendingCount(groupLabel: string) {
   }
   return 0
 }
+useWorkspaceRefresh(refreshCounts)
 </script>
 
 <template>
@@ -142,7 +150,7 @@ function groupPendingCount(groupLabel: string) {
       :class="collapsed ? 'px-1.5' : 'px-2'"
     >
       <div
-        v-for="(group, gi) in navGroups"
+        v-for="(group, gi) in visibleGroups"
         :key="group.label"
         class="nav-group"
         :class="[gi > 0 ? 'mt-2' : '']"
@@ -323,7 +331,7 @@ function groupPendingCount(groupLabel: string) {
       </button>
 
       <div v-if="!collapsed" class="mt-2 px-2.5 text-[10px] leading-relaxed text-[var(--color-muted)]">
-        {{ flatItems.length }} 个模块 · {{ navGroups.length }} 个中心
+        {{ flatItems.length }} 个模块 · {{ visibleGroups.length }} 个中心
       </div>
     </div>
   </aside>

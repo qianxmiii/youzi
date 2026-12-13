@@ -206,24 +206,17 @@ function displayQty(value: number): string {
 </script>
 
 <template>
-  <div class="cost-page mx-auto max-w-[1600px] px-4 py-6">
-    <header class="mb-5">
-      <h1 class="text-xl font-bold text-[var(--color-fg-emphasis)]">成本计算</h1>
-      <p class="mt-1 text-sm text-[var(--color-muted)]">
-        粘贴报价识别货况，对比自税（DDU）与包税（DDP）方案
-      </p>
-    </header>
-
-    <!-- 货况 + 公共参数 -->
-    <section class="panel mb-5 p-4">
-      <div class="mb-4">
+  <div class="cost-page w-full overflow-y-auto">
+    <h1 class="page-h2 mb-2 shrink-0">成本计算</h1>
+    <section class="panel mb-3 shrink-0 p-3">
+      <div class="mb-2">
         <label class="mb-1.5 block text-xs font-medium text-[var(--color-muted)]">报价识别</label>
         <NInput
           v-model:value="cargoInput"
           placeholder="例如: 21ctns 8.3 kg 2.126 cbm 或 2ctns 10kg 50*40*30cm"
           clearable
         />
-        <p class="mt-1 text-xs text-[var(--color-muted)]">支持自动识别箱数、重量、体积、尺寸</p>
+
       </div>
 
       <div class="cost-cargo-strip">
@@ -277,7 +270,7 @@ function displayQty(value: number): string {
         </p>
       </div>
 
-      <div class="mt-4 grid gap-4 md:grid-cols-2">
+      <div class="mt-3 grid gap-3 md:grid-cols-2">
         <div>
           <label class="mb-1.5 block text-xs font-medium text-[var(--color-muted)]">常用产品</label>
           <div class="flex gap-2">
@@ -573,9 +566,10 @@ function displayQty(value: number): string {
 }
 
 .cost-schemes {
-  display: flex;
-  flex-direction: column;
-  gap: 1.25rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 750px), 1fr));
+  flex-shrink: 0;
+  gap: 0.75rem;
 }
 
 .cost-card {

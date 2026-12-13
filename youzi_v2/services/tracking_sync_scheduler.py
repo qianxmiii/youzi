@@ -233,15 +233,20 @@ def _scheduler_tick(
         force=False,
         trigger="scheduled",
     )
+    order_flow_enabled = False
     try:
+        from .module_settings import ORDER_FLOW_MODULE, module_enabled
         from .order_flow_sync import run_order_flow_sync
 
-        run_order_flow_sync(shipments_repo._database, config_path, force=False)
+        order_flow_enabled = module_enabled(shipments_repo._database, ORDER_FLOW_MODULE)
+        if order_flow_enabled:
+            run_order_flow_sync(shipments_repo._database, config_path, force=False)
     except Exception:
         pass
     try:
         from .pending_sales_fees import sync as sync_pending_fees
-        sync_pending_fees(shipments_repo._database, config_path)
+        if order_flow_enabled:
+            sync_pending_fees(shipments_repo._database, config_path)
     except Exception:
         pass
     scan_shipment_sla_alerts(

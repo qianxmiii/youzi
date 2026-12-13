@@ -261,7 +261,7 @@ def _build_todos(
                 "customer": alert.get("customer") or "",
                 "title": kind_label,
                 "summary": (alert.get("exceptionNameZh") or alert.get("note") or kind_label),
-                "href": f"/shipment-exceptions?status=open&shipmentNo={quote(sn)}"
+                "href": f"/shipment-exceptions?riskLevel={quote(alert.get('riskLevel') or '')}&shipmentNo={quote(sn)}"
                 if sn
                 else "/shipment-exceptions?status=open",
                 "overdueDays": int(alert.get("overdueDays") or 0),
@@ -286,7 +286,7 @@ def _build_todos(
                 "customer": pay.get("customer") or "",
                 "title": kind_label,
                 "summary": pay.get("reminderTypeLabel") or kind_label,
-                "href": "/shipments/payment-reminders?scope=todo",
+                "href": "/shipments/payment-reminders?scope=todo" + (f"&shipmentNo={quote(sn)}" if sn else ""),
                 "overdueDays": int(pay.get("overdueDays") or 0),
                 "triggerTime": pay.get("dueDate") or pay.get("reminderDate"),
                 "updatedTime": pay.get("lastFollowupTime") or pay.get("dueDate"),
@@ -310,14 +310,20 @@ def _build_todos(
                 "customer": "",
                 "title": kind_label,
                 "summary": f"{field} 待审批" if field else "轨迹时间待审批",
-                "href": "/approvals/tracking-time?status=pending_review",
+                "href": "/approvals/tracking-time?status=pending_review" + (f"&shipmentNo={quote(sn)}" if sn else ""),
                 "overdueDays": 0,
                 "triggerTime": rev.get("createdTime") or rev.get("updatedTime"),
                 "updatedTime": rev.get("updatedTime"),
             }
         )
 
-    return {"items": _merge_todos(raw, limit=todo_limit)}
+    return {
+        "items": _merge_todos(raw, limit=todo_limit),
+        "byKind": {
+            kind: _merge_todos([row for row in raw if row["kind"] == kind], limit=todo_limit)
+            for kind in _KIND_LABELS
+        },
+    }
 
 
 def _day_group_for_eta(eta_dt: datetime, *, today: date) -> str | None:

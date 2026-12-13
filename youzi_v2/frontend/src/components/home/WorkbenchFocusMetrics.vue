@@ -77,7 +77,7 @@ function go(card: FocusCard) {
 </script>
 
 <template>
-  <section class="panel px-4 py-3.5">
+  <section class="panel px-3 py-2">
     <div class="mb-2.5 flex items-center justify-between gap-2">
       <div>
         <h2 class="section-h2 !text-[var(--color-fg-emphasis)]">今日重点</h2>
@@ -129,8 +129,8 @@ function go(card: FocusCard) {
   display: flex;
   align-items: center;
   gap: 0.7rem;
-  min-height: 4.75rem;
-  padding: 0.85rem 1rem;
+  min-height: 4rem;
+  padding: 0.55rem 0.75rem;
   border: 1px solid var(--color-border);
   border-radius: 0.75rem;
   background: var(--color-elevated);

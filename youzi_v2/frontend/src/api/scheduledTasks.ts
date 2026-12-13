@@ -123,7 +123,7 @@ export async function runDpsShipmentSyncAll(
   )
 }
 
-/** 批处理：更新全部明细状态 */
+/** 批量更新未签收运单的明细状态 */
 export async function runDpsRouteStatusSync(): Promise<ShipmentDpsRouteStatusSyncResult> {
   return api<ShipmentDpsRouteStatusSyncResult>(
     '/api/v1/scheduled-tasks/run-dps-route-status-sync',

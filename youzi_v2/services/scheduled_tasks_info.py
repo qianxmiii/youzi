@@ -27,6 +27,7 @@ from .exception_followup_settings import (
 )
 from .shipment_sla_settings import SLA_SCAN_INTERVAL_HOURS, get_sla_scan_settings
 from .order_flow_settings import INTERVAL_SEC, get_order_flow_poll_settings
+from .module_settings import ORDER_FLOW_MODULE, module_enabled
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -39,6 +40,7 @@ def build_scheduled_task_config(database: Database) -> dict:
     exception_followup = get_exception_followup_settings(database).to_api_dict()
     sla_scan = get_sla_scan_settings(database).to_api_dict()
     order_flow = get_order_flow_poll_settings(database).to_api_dict()
+    order_flow["orderFlowPollEnabled"] = order_flow["orderFlowPollEnabled"] and module_enabled(database, ORDER_FLOW_MODULE)
     out = sync | archive | zipcode | dps_sync | exception_followup | sla_scan | order_flow | {
         "scriptPath": str(REPO_ROOT / "youzi_v2" / "scripts" / "sync_all_tracking_scheduled.py"),
         "pollIntervalSec": 60,
@@ -113,6 +115,8 @@ def builtin_scheduled_tasks(
         if not order_flow_settings.enabled
         else f"每 {INTERVAL_SEC // 60:g} 分钟"
     )
+    if not module_enabled(database, ORDER_FLOW_MODULE):
+        order_flow_schedule = "模块已停用"
 
     return [
         {

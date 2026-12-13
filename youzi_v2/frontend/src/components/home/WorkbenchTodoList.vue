@@ -15,6 +15,7 @@ import type { WorkbenchTodoItem, WorkbenchTodoKind } from '@/api/workbench'
 
 const props = defineProps<{
   items: WorkbenchTodoItem[]
+  byKind?: Partial<Record<WorkbenchTodoKind, WorkbenchTodoItem[]>>
   loading?: boolean
   error?: string | null
   available?: boolean
@@ -30,7 +31,7 @@ const tab = ref<'all' | WorkbenchTodoKind>('all')
 type TabKey = 'all' | WorkbenchTodoKind
 
 const TAB_OPTIONS: { key: TabKey; label: string }[] = [
-  { key: 'all', label: '全部' },
+  { key: 'all', label: '优先处理' },
   { key: 'exception', label: '异常' },
   { key: 'payment', label: '催款' },
   { key: 'tracking_review', label: '审批' },
@@ -47,13 +48,8 @@ const KIND_META: Record<
 
 const filtered = computed(() => {
   if (tab.value === 'all') return props.items
-  return props.items.filter((item) => item.kinds.includes(tab.value as WorkbenchTodoKind))
+  return props.byKind?.[tab.value] ?? props.items.filter((item) => item.kinds.includes(tab.value as WorkbenchTodoKind))
 })
-
-function tabCount(key: TabKey) {
-  if (key === 'all') return props.items.length
-  return props.items.filter((item) => item.kinds.includes(key)).length
-}
 
 function primaryKind(item: WorkbenchTodoItem): WorkbenchTodoKind {
   for (const k of item.kinds) {
@@ -92,9 +88,8 @@ function openAll() {
     <div class="todo-panel__head">
       <div class="min-w-0">
         <h2 class="section-h2 !text-[var(--color-fg-emphasis)]">待处理事项</h2>
-        <p class="page-subtitle mt-1">异常、催款与轨迹审批，按运单合并</p>
       </div>
-      <button type="button" class="todo-panel__all" @click="openAll">
+      <button v-if="tab !== 'all'" type="button" class="todo-panel__all" @click="openAll">
         查看全部
         <ChevronRight class="h-3.5 w-3.5" :stroke-width="ICON_STROKE" aria-hidden="true" />
       </button>
@@ -122,7 +117,7 @@ function openAll() {
         @click="tab = opt.key"
       >
         {{ opt.label }}
-        <span class="todo-tabs__count">{{ tabCount(opt.key) }}</span>
+
       </button>
     </div>
 
@@ -261,24 +256,6 @@ function openAll() {
   border-color: var(--color-border);
   box-shadow: 0 1px 2px color-mix(in srgb, var(--color-border) 60%, transparent);
 }
-
-.todo-tabs__count {
-  min-width: 1.15rem;
-  padding: 0 0.3rem;
-  border-radius: 999px;
-  font-size: 0.65rem;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  text-align: center;
-  color: var(--color-fg-secondary);
-  background: color-mix(in srgb, var(--color-border) 40%, transparent);
-}
-
-.todo-tabs__btn--active .todo-tabs__count {
-  color: var(--color-accent-text);
-  background: color-mix(in srgb, var(--color-accent-text) 12%, transparent);
-}
-
 .todo-list-wrap {
   flex: 1;
   min-height: 0;

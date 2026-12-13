@@ -57,6 +57,6 @@ onUnmounted(() => { authorization.value = '' })
       <NButton v-if="!loaded" size="small" @click="load">重试读取状态</NButton>
     </NSpace>
     <p role="status" aria-live="polite" class="text-xs break-all">{{ result }}</p>
-    <p class="text-xs text-[var(--color-muted)]">仅保存订单流转授权，并执行订单流转页的手动刷新。与六步每日同步独立，原手动刷新按钮保留。</p>
+    <p class="text-xs text-[var(--color-muted)]">仅保存订单流转授权，并执行订单流转页的手动刷新。与每日同步独立，原手动刷新按钮保留。</p>
   </section>
 </template>

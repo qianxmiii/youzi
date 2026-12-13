@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import uuid
 from typing import Any
@@ -10,6 +11,21 @@ from typing import Any
 from .connection import Database
 from .datetime_util import now_str
 from .tracking_sync_jobs_table import TABLE_NAME
+
+
+def _safe_errors(raw: str) -> list[str]:
+    try:
+        errors = json.loads(raw or "[]")
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(errors, list):
+        return []
+    result = []
+    for line in errors[:50]:
+        text = re.sub(r"https?://\S+", "[地址已隐藏]", str(line), flags=re.I)
+        text = re.sub(r"(?is)\b(?:bearer|basic|authorization|cookie|password|token|api[_-]?key|access[_-]?token|secret)\b.*", "[凭据已隐藏]", text)
+        result.append(text[:1500])
+    return result
 
 
 class TrackingSyncJobsRepository:
@@ -85,6 +101,15 @@ class TrackingSyncJobsRepository:
             )
             self._conn.commit()
 
+    def job_errors(self, job_id: str) -> dict[str, Any] | None:
+        with self._database.lock:
+            row = self._conn.execute(
+                f"SELECT error_count, errors_json FROM {TABLE_NAME} WHERE id = ?", (job_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        return {"errorCount": int(row["error_count"]), "errors": _safe_errors(row["errors_json"])}
+
     def list_jobs(
         self,
         *,
@@ -117,13 +142,7 @@ class TrackingSyncJobsRepository:
 
         items: list[dict[str, Any]] = []
         for row in rows:
-            errors_raw = row["errors_json"] or "[]"
-            try:
-                errors = json.loads(errors_raw)
-                if not isinstance(errors, list):
-                    errors = []
-            except json.JSONDecodeError:
-                errors = []
+            errors = _safe_errors(row["errors_json"])
             items.append(
                 {
                     "id": row["id"],

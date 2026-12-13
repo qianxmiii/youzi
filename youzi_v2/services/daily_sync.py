@@ -1,4 +1,4 @@
-"""明确点击启动的六步后台同步。只支持单后端进程，不依赖浏览器请求存活。"""
+"""明确点击启动的后台同步。只支持单后端进程，不依赖浏览器请求存活。"""
 from __future__ import annotations
 
 from datetime import datetime
@@ -21,7 +21,9 @@ from .shipment_query_config import (
 
 STEPS = (
     ('pickup', '提货中运单'), ('warehoused', '已入仓运单'), ('transit', '在途运单'),
-    ('internal', '内部轨迹'), ('carrier', '承运商轨迹'), ('route', '明细状态'),
+    ('payment', '同步未付款运单'),
+    ('dps_tracking', '内部轨迹和明细状态'), ('carrier', '承运商轨迹'),
+    ('vessel_schedule', '从船公司更新挂靠'),
 )
 ACTIVE = {'queued', 'running'}
 TERMINAL = {'done', 'partial', 'waiting_authorization', 'interrupted'}
@@ -112,6 +114,9 @@ class DailySyncManager:
                 step['pendingCount'] = step['candidateCount'] - step['completedCount']
             step.pop('candidates', None)
             step.pop('completed', None)
+            step.pop('paymentCovered', None)
+            step.pop('scheduleTargets', None)
+            step.pop('scheduleBaselines', None)
         return data
 
     def _persist(self, run):
@@ -124,6 +129,17 @@ class DailySyncManager:
         lines = [run['message']]
         for s in public['steps']:
             lines.append(f"{s['label']}：{s['status']}；{s.get('message', '')}")
+        schedule_rows = []
+        for s in public['steps']:
+            for change in s.get('scheduleChanges', []):
+                before, after = change['before'], change['after']
+                dates = '；'.join(
+                    f"{label} {before.get(key) or '—'} → {after.get(key) or '—'}"
+                    for key, label in (('etd', '预计离港'), ('atd', '实际离港'), ('eta', '预计到港'), ('ata', '实际到港'))
+                )
+                line = f"{change['voyage']} · {change['origin']} → {change['destination']} · {dates}"
+                lines.append(line)
+                schedule_rows.append({'shipmentNo': '—', 'message': line})
         save_task(self.db, {
             'id': run['id'], 'title': '每日同步', 'started': run['started'],
             'state': 'running' if run['status'] in ACTIVE else ('done' if run['status'] == 'done' else 'failed'),
@@ -131,8 +147,10 @@ class DailySyncManager:
             'managedBy': 'server', 'source': '计划任务', 'sourcePath': '/scheduled-tasks',
             'resumable': run['status'] not in ('done', 'closed'),
             'message': run['message'], 'details': '\n'.join(lines),
-            'stats': [{'label': '已完成步骤', 'value': success}, {'label': '总步骤', 'value': 6}],
-            'rows': [{'shipmentNo': '—', 'message': f"{s['label']}：{s.get('message', s['status'])}"} for s in public['steps']],
+            'stats': [{'label': '已完成步骤', 'value': success}, {'label': '总步骤', 'value': len(run['steps'])}],
+            'rows': [
+                {'shipmentNo': '—', 'message': f"{s['label']}：{s.get('message', s['status'])}"} for s in public['steps']
+            ] + schedule_rows,
         })
 
     def start(self, authorization='', *, resume_id=None, start=None, end=None):
@@ -165,7 +183,13 @@ class DailySyncManager:
                     run = {'id': str(uuid.uuid4()), 'started': int(time.time() * 1000),
                            'start': start, 'end': end, 'steps': [
                                {'key': k, 'label': label, 'status': 'pending', 'attempt': 0} for k, label in STEPS]}
-                run.update(status='queued', message='已验证授权，等待开始六步同步')
+                if not any(step['key'] == 'vessel_schedule' for step in run['steps']):
+                    run['steps'].append({'key': 'vessel_schedule', 'label': dict(STEPS)['vessel_schedule'],
+                                         'status': 'pending', 'attempt': 0})
+                if not any(step['key'] == 'payment' for step in run['steps']):
+                    run['steps'].insert(3, {'key': 'payment', 'label': dict(STEPS)['payment'],
+                                            'status': 'pending', 'attempt': 0})
+                run.update(status='queued', message='已验证授权，等待开始每日同步')
                 self._persist(run)
                 result = self.public(run)
                 result['authorizationSaved'] = saved
@@ -210,22 +234,31 @@ class DailySyncManager:
                     if step['status'] == 'done':
                         continue
                     step.update(status='running', attempt=step['attempt'] + 1, started=int(time.time() * 1000))
+                    for field in ('errors', 'stats', 'jobId'):
+                        step.pop(field, None)
                     step['message'] = '重新核对未完成列表步骤并去重落库' if step['attempt'] > 1 and step['key'] in ('pickup', 'warehoused', 'transit') else '处理中'
                     run['message'] = f"正在更新：{step['label']}"
                     self._persist(run)
                     ctx = _Runtime(step, lambda: self._persist(run), clean)
+                    if step['key'] == 'payment':
+                        ctx.payment_covered = {sid for prior in run['steps'] for sid in prior.get('paymentCovered', [])}
                     token = coordination.runtime.set(ctx)
                     try:
                         result = self.runners[step['key']](run['start'], run['end'], ctx.log)
+                        if step['key'] == 'vessel_schedule' and 'scheduleChanges' in result:
+                            step['scheduleChanges'] = result['scheduleChanges']
                         stats = {k: v for k, v in result.items() if isinstance(v, (int, float)) and not isinstance(v, bool)}
                         step['stats'] = stats
+                        if step['key'] in ('carrier', 'internal') and result.get('jobId'):
+                            step['jobId'] = result['jobId']
                         pending = len(set(step.get('candidates', [])) - set(step.get('completed', [])))
                         bad = (bool(result.get('error') or result.get('errors') or result.get('failed') or pending)
                                or result.get('skipped') is True or result.get('intervalSkipped') is True
                                or int(result.get('remoteTotal', 0)) > int(result.get('total', 0)))
                         step['status'] = 'partial' if bad else 'done'
                         labels = {'total':'本次候选', 'created':'新增', 'updated':'更新', 'unchanged':'无变化',
-                                  'skipped':'跳过/无变化', 'empty':'无轨迹', 'failed':'失败', 'notFound':'未返回/未匹配'}
+                                  'skipped':'跳过/无变化', 'empty':'无轨迹', 'failed':'失败', 'notFound':'未返回/未匹配',
+                                  'paid':'转已付款', 'covered':'前序已同步', 'invalid':'付款状态缺失或无效'}
                         step['message'] = '；'.join(f'{label} {stats[k]}' for k, label in labels.items() if k in stats)
                         issues = [result.get('error'), result.get('reason'), *(result.get('errors') or [])]
                         step['errors'] = [clean(x) for x in issues if x][:20]
@@ -247,7 +280,7 @@ class DailySyncManager:
                     self._persist(run)
                 good = all(s['status'] == 'done' for s in run['steps'])
                 run.update(status='done' if good else 'partial',
-                           message='六步每日同步已完成' if good else '本轮部分完成，请查看未完成步骤并继续补查')
+                           message='每日同步已完成' if good else '本轮部分完成，请查看未完成步骤并继续补查')
                 self._persist(run)
         except BaseException:
             run.update(status='interrupted', message='本轮执行中断，请继续未完成步骤')

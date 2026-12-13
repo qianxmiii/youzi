@@ -1,5 +1,9 @@
 <script setup lang="ts">
+import { Activity, CalendarClock, ChevronDown, History, Info, RefreshCw } from 'lucide-vue-next'
 import { carrierVisible, displayCarrier } from '@/composables/useCarrierPrivacy'
+import SyncIssueDrawer from '@/components/common/SyncIssueDrawer.vue'
+import { parseSyncIssue } from '@/utils/syncIssues'
+import type { DailySyncStep } from '@/api/dailySync'
 import {
   NButton,
   NDataTable,
@@ -19,9 +23,12 @@ import {
 } from 'naive-ui'
 import type { DataTableColumns } from 'naive-ui'
 import { computed, h, onMounted, onUnmounted, reactive, ref } from 'vue'
-import { getDailySync, startDailySync, closeDailySync, type DailySyncRun } from '@/api/dailySync'
-import { loadTaskHistory } from '@/composables/useRunningTasks'
+import { useDailySync } from '@/composables/useDailySync'
+import { useRouter } from 'vue-router'
 import OrderFlowSyncControl from '@/components/OrderFlowSyncControl.vue'
+import { ORDER_FLOW_MODULE, useModuleSettings } from '@/composables/useModuleSettings'
+
+const { isModuleEnabled } = useModuleSettings()
 import {
   getScheduledTasksOverview,
   listScheduledTaskJobs,
@@ -69,67 +76,29 @@ const pageSize = ref(20)
 const jobSourceFilter = ref<string | null>(null)
 const error = ref('')
 const dailyAuthorization = ref('')
-const dailyConfigured = ref(false)
-const dailyRun = ref<DailySyncRun | null>(null)
-const dailyStarting = ref(false)
-const dailyStatusError = ref('')
-const dailyLoaded = ref(false)
-const dailyActive = computed(() => ['queued', 'running'].includes(dailyRun.value?.status || ''))
-const dailyResume = computed(() => !!dailyRun.value && !dailyActive.value && !['done', 'closed'].includes(dailyRun.value.status))
+const {
+  dailyRun, dailyConfigured, dailyStarting, dailyStatusError, dailyLoaded, dailyActive,
+  dailyResume, finishedSteps, nextSteps, submit, onCloseDailySync,
+} = useDailySync()
+const showNextSteps = computed(() => !dailyActive.value && nextSteps.value.length > 0 &&
+  (!dailyResume.value || nextSteps.value.some(step => !dailyRun.value?.steps.some(old => old.key === step.key))))
+const showDaily = useRouter().currentRoute.value.hash === '#daily-sync'
+const scheduleDateColumns = [
+  { key: 'etd', label: '预计离港' }, { key: 'atd', label: '实际离港' },
+  { key: 'eta', label: '预计到港' }, { key: 'ata', label: '实际到港' },
+] as const
 const dailyLabels: Record<string, string> = {
   queued: '等待开始', pending: '待执行', running: '正在执行', done: '已完成',
   partial: '未完成', waiting_authorization: '等待更新授权', interrupted: '已中断',
 }
-let dailyTimer: ReturnType<typeof setTimeout> | undefined
-let dailyUnmounted = false
-async function loadDailySync() {
-  try {
-    const data = await getDailySync()
-    dailyRun.value = data.run
-    dailyConfigured.value = data.configured
-    dailyLoaded.value = true
-    dailyStatusError.value = ''
-  } catch {
-    dailyStatusError.value = '每日同步状态读取失败，请重试'
-  } finally {
-    if (!dailyUnmounted) dailyTimer = setTimeout(loadDailySync, dailyActive.value || dailyStatusError.value ? 3000 : 10000)
-  }
-}
 async function onStartDailySync() {
-  const resuming = dailyResume.value
-  dailyStarting.value = true
-  try {
-    dailyRun.value = await startDailySync({
-      authorization: dailyAuthorization.value,
-      resumeId: dailyResume.value ? dailyRun.value!.id : undefined,
-      start: dpsTransitTimeStartForApi(), end: dpsTransitTimeEndForApi(),
-    })
-    dailyAuthorization.value = ''
-    dailyConfigured.value = true
-    message.success(resuming ? '已继续未完成同步' : '已验证授权，后台任务已启动')
-    void loadTaskHistory()
-  } catch (e) {
-    const detail = (e as {data?: {detail?: string}}).data?.detail
-    message.error(typeof detail === 'string' ? detail : '启动结果未确认，请刷新任务状态后核对；不要重复提交')
-  } finally {
-    dailyStarting.value = false
-  }
+  const started = await submit({
+    authorization: dailyAuthorization.value,
+    start: dpsTransitTimeStartForApi(), end: dpsTransitTimeEndForApi(),
+  })
+  if (started) dailyAuthorization.value = ''
 }
-onMounted(() => { void loadDailySync() })
-onUnmounted(() => { dailyUnmounted = true; dailyAuthorization.value = ''; if (dailyTimer) clearTimeout(dailyTimer) })
-async function onCloseDailySync() {
-  if (!dailyRun.value) return
-  dailyStarting.value = true
-  try {
-    dailyRun.value = await closeDailySync(dailyRun.value.id)
-    message.info('本轮已结束，未完成结果保留在任务历史中')
-    void loadTaskHistory()
-  } catch {
-    message.error('结束本轮失败，请刷新状态后核对')
-  } finally {
-    dailyStarting.value = false
-  }
-}
+onUnmounted(() => { dailyAuthorization.value = '' })
 
 const form = reactive<ScheduledSyncSettingsUpdate>({
   internalEnabled: true,
@@ -196,6 +165,19 @@ function statusTagType(
   return 'default'
 }
 
+const issueDrawer = ref<InstanceType<typeof SyncIssueDrawer> | null>(null)
+function issueCount(step: DailySyncStep) {
+  return Math.max(step.errors?.length ?? 0, step.stats?.errorCount ?? 0, step.stats?.failed ?? 0)
+}
+function openStepIssues(step: DailySyncStep) {
+  issueDrawer.value?.open({
+    label: step.label, carrier: step.key === 'carrier', errors: step.errors ?? [],
+    count: issueCount(step), jobId: step.jobId,
+  })
+}
+const jobStatusLabels: Record<string, string> = {
+  success: '成功', partial: '部分失败', running: '执行中', failed: '失败', skipped: '已跳过',
+}
 const columns: DataTableColumns<TrackingSyncJobRecord> = [
   { title: '开始时间', key: 'startedTime', width: 160, ellipsis: { tooltip: true } },
   { title: '结束时间', key: 'finishedTime', width: 160, ellipsis: { tooltip: true } },
@@ -216,18 +198,30 @@ const columns: DataTableColumns<TrackingSyncJobRecord> = [
     key: 'status',
     width: 88,
     render: (row) =>
-      h(NTag, { size: 'small', bordered: false, type: statusTagType(row.status) }, () => row.status),
+      h(NTag, { size: 'small', bordered: false, type: statusTagType(row.status) }, () => jobStatusLabels[row.status] || row.status),
   },
   { title: '运单数', key: 'totalShipments', width: 72, align: 'right' },
   { title: '更新', key: 'updatedShipments', width: 72, align: 'right' },
   { title: '新轨迹', key: 'newLogCount', width: 72, align: 'right' },
-  { title: '失败', key: 'errorCount', width: 64, align: 'right' },
+  { title: '异常数', key: 'errorCount', width: 72, align: 'right' },
   {
     title: '错误摘要',
     key: 'errors',
     minWidth: 200,
-    ellipsis: { tooltip: true },
-    render: (row) => row.errors?.[0] || '—',
+    render: (row) => {
+      if (!row.errorCount && !row.errors?.length) return '—'
+      const carrier = row.source === 'carrier'
+      const first = row.errors?.[0]
+      const label = first && (!carrier || carrierVisible.value)
+        ? parseSyncIssue(first).title.split(' · ')[0] : '查看异常'
+      return h(NButton, {
+        size: 'tiny', secondary: true, type: row.status === 'failed' ? 'error' : 'warning',
+        onClick: () => issueDrawer.value?.open({
+          label: SOURCE_LABEL[row.source] || row.source, carrier, jobId: row.id,
+          count: Math.max(row.errorCount, row.errors?.length ?? 0), errors: row.errors ?? [],
+        }),
+      }, () => label + ' ›')
+    },
   },
 ]
 
@@ -513,6 +507,13 @@ function onJobSourceChange() {
   void loadJobs()
 }
 
+const panels = [
+  { id: 'records', label: '执行记录', icon: History },
+  { id: 'settings', label: '定时配置与手动执行', icon: CalendarClock },
+  { id: 'help', label: '任务说明', icon: Info },
+] as const
+const panel = ref<(typeof panels)[number]['id']>('records')
+
 const statusCards = computed(() => {
   if (!overview.value) return []
   const c = overview.value.config
@@ -520,41 +521,36 @@ const statusCards = computed(() => {
   const ct = overview.value.carrierToday
   return [
     {
-      label: '调度总开关',
-      value: c.schedulerActive ? '至少一项已启用' : '全部关闭',
-      hint: `启动后 ${c.initialDelaySec}s 首次检查，每 ${c.pollIntervalSec ?? 60}s 轮询`,
-    },
-    {
-      label: '内部 · 上次全库',
+      label: '内部轨迹 · 全库', enabled: c.internalEnabled,
       value: c.lastInternalFinished || '尚无',
       hint: `今日 ${it.jobCount} 次 · 更新 ${it.updatedShipments} 单`,
     },
     {
-      label: '承运商 · 上次全库',
+      label: '承运商轨迹 · 全库', enabled: c.carrierEnabled,
       value: c.lastCarrierFinished || '尚无',
       hint: `今日 ${ct.jobCount} 次 · 更新 ${ct.updatedShipments} 单`,
     },
     {
-      label: '分组 · 上次自动归档',
+      label: '分组归档', enabled: c.groupAutoArchiveEnabled,
       value: c.groupAutoArchiveLastFinished || '尚无',
-      hint: c.groupAutoArchiveEnabled ? '每日批处理已启用' : '自动归档默认关闭',
+      hint: c.groupAutoArchiveEnabled ? '每日批处理已启用' : '定时已关闭',
     },
     {
-      label: '邮编 · 上次回写',
+      label: '邮编回写', enabled: c.zipcodeBackfillEnabled,
       value: c.zipcodeBackfillLastFinished || '尚无',
-      hint: c.zipcodeBackfillEnabled ? '每日批处理已启用' : '邮编回写默认关闭',
+      hint: c.zipcodeBackfillEnabled ? '每日批处理已启用' : '定时已关闭',
     },
     {
-      label: 'DPS · 上次运单同步',
+      label: 'DPS 运单同步', enabled: c.dpsShipmentSyncEnabled,
       value: c.dpsShipmentSyncLastFinished || '尚无',
       hint: c.dpsShipmentSyncEnabled
         ? `已启用 · ${c.dpsShipmentSyncTransitTimeStartEffective ?? ''} ~ ${c.dpsShipmentSyncTransitTimeEndEffective ?? ''}`
-        : 'DPS 运单同步默认关闭',
+        : '定时已关闭',
     },
     {
-      label: '异常 · 上次跟进扫描',
+      label: '异常跟进扫描', enabled: c.exceptionFollowupEnabled,
       value: c.exceptionFollowupLastFinished || '尚无',
-      hint: c.exceptionFollowupEnabled ? '每日批处理已启用' : '异常跟进默认关闭',
+      hint: c.exceptionFollowupEnabled ? '每日批处理已启用' : '定时已关闭',
     },
   ]
 })
@@ -563,33 +559,171 @@ onMounted(load)
 </script>
 
 <template>
-  <div class="scrollbar-subtle flex h-full min-h-0 w-full flex-col gap-4 overflow-y-auto">
-    <div class="flex flex-wrap items-start justify-between gap-3">
-      <div>
-        <h2 class="page-h2">计划任务</h2>
-        <p class="mt-1 text-xs text-[var(--color-muted)]">
-          内部轨迹与承运商轨迹分开配置、分开触发；保存后立即生效（后台每 60 秒检查是否到期）。
-        </p>
-      </div>
-      <div class="flex flex-wrap gap-2">
-        <NButton size="small" :loading="loading" @click="load">刷新</NButton>
-        <NButton size="small" type="primary" :loading="saving" @click="onSave">保存配置</NButton>
-      </div>
+  <div class="schedule-page scrollbar-subtle flex h-full min-h-0 w-full flex-col gap-2 overflow-y-auto">
+    <div class="flex shrink-0 items-center justify-between gap-2">
+      <h2 class="page-h2">计划任务</h2>
+      <NTag v-if="overview" size="small" :bordered="false" :type="overview.config.schedulerActive ? 'success' : 'default'"
+        :title="`启动后 ${overview.config.initialDelaySec} 秒首次检查，每 ${overview.config.pollIntervalSec ?? 60} 秒轮询`">
+        {{ overview.config.schedulerActive ? '调度已启用' : '调度已关闭' }}
+      </NTag>
+      <NButton class="ml-auto" size="small" :loading="loading" @click="load">
+        <template #icon><RefreshCw :size="14" /></template>刷新
+      </NButton>
     </div>
 
     <NSpin :show="loading">
       <div v-if="error" class="panel px-4 py-6 text-sm text-red-400">{{ error }}</div>
       <template v-else-if="overview">
-        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
-          <article v-for="card in statusCards" :key="card.label" class="panel p-4">
-            <p class="text-xs text-[var(--color-muted)]">{{ card.label }}</p>
-            <p class="mt-1 text-sm font-medium text-[var(--color-fg-emphasis)]">{{ card.value }}</p>
-            <p class="mt-1 text-[10px] leading-relaxed text-[var(--color-fg-secondary)]">{{ card.hint }}</p>
+        <div class="task-cards grid grid-cols-2 gap-2">
+          <article v-for="card in statusCards" :key="card.label" class="panel min-w-0 px-3 py-2.5">
+            <div class="flex items-center gap-1.5 text-xs text-[var(--color-muted)]">
+              <span class="size-1.5 shrink-0 rounded-full" :class="card.enabled ? 'bg-emerald-500' : 'bg-zinc-400'"
+                :title="card.enabled ? '定时已启用' : '定时已关闭'"></span>
+              {{ card.label }}
+            </div>
+            <p class="my-1 text-sm font-semibold tabular-nums" :title="'上次完成：' + card.value">
+              {{ card.value === '尚无' ? '暂无记录' : card.value.replace(/^[0-9]{4}-/, '').replace(/:(\d{2}):(\d{2})$/, ':$1') }}
+            </p>
+            <p class="truncate text-xs text-[var(--color-muted)]" :title="card.hint">{{ card.hint }}</p>
           </article>
         </div>
 
-        <section class="panel p-4">
-          <h3 class="mb-4 text-sm font-medium text-[var(--color-fg-emphasis)]">定时配置</h3>
+        <section class="panel mt-2 space-y-2 px-3 py-2">
+          <details id="daily-sync" :open="showDaily || dailyActive || dailyResume || !!dailyStatusError">
+            <summary class="daily-head flex cursor-pointer flex-wrap items-center gap-2 text-sm font-semibold">
+              <Activity :size="16" class="text-[var(--color-accent-text)]" />每日同步
+              <span class="ml-2 font-normal text-[var(--color-muted)]">{{ dailyConfigured ? '授权已配置' : '尚未配置授权' }}</span>
+              <NTag v-if="showNextSteps" size="small" type="info" :bordered="false">
+                {{ dailyResume ? '续跑' : '下一轮' }} · {{ nextSteps.length }} 步
+              </NTag>
+              <NTag v-if="dailyRun" class="ml-2" size="small" :bordered="false" :type="dailyActive ? 'info' : dailyResume ? 'warning' : dailyRun.status === 'done' ? 'success' : 'default'">
+                {{ !dailyActive && !dailyResume ? '上轮' : '' }}{{ dailyLabels[dailyRun.status] || (dailyRun.status === 'closed' ? '已结束' : dailyRun.status) }}
+              </NTag>
+              <span v-if="dailyRun?.steps.length" class="ml-auto flex items-center gap-2 text-xs font-normal tabular-nums text-[var(--color-muted)]">
+                <span v-if="!dailyActive && !dailyResume">上轮完成</span>
+                <progress v-else class="h-1.5 w-24 accent-violet-500" :max="dailyRun.steps.length" :value="finishedSteps" aria-label="每日同步完成进度"></progress>
+                {{ finishedSteps }}/{{ dailyRun.steps.length }}
+              </span>
+              <ChevronDown :size="16" class="daily-chevron" :class="{ 'ml-auto': !dailyRun?.steps.length }" />
+            </summary>
+            <div class="mt-3 space-y-2">
+              <NInput size="small" v-model:value="dailyAuthorization" type="password" show-password-on="click"
+                :disabled="dailyActive || dailyStarting" :maxlength="16384" autocomplete="off"
+                :placeholder="dailyConfigured ? '粘贴新 Authorization；留空沿用已保存授权' : '粘贴 DPS Authorization'"
+                aria-label="DPS Authorization" />
+              <NSpace align="center" wrap>
+                <NButton size="small" type="primary" :loading="dailyStarting" :disabled="!dailyLoaded || !!dailyStatusError || dailyActive || (!dailyConfigured && !dailyAuthorization.trim())"
+                  @click="onStartDailySync">
+                  {{ dailyActive ? '每日同步进行中' : dailyResume ? '保存并继续未完成同步' : '保存并开始每日同步' }}
+                </NButton>
+                <span class="text-xs text-[var(--color-muted)]">后台执行，离开页面不影响任务</span>
+                <NPopconfirm v-if="dailyResume" @positive-click="onCloseDailySync">
+                  <template #trigger><NButton size="small" :disabled="dailyStarting || !!dailyStatusError">结束本轮并保留结果</NButton></template>
+                  结束后仍保留未完成及失败结果，不会标记为全部成功。确认后可以开始新一轮同步。
+                </NPopconfirm>
+              </NSpace>
+              <p v-if="dailyStatusError" role="alert" class="text-xs text-red-500">{{ dailyStatusError }}</p>
+
+              <ol v-if="showNextSteps" class="flex flex-wrap gap-2 text-xs" aria-label="下一轮同步步骤">
+                <li v-for="(step, index) in nextSteps" :key="step.key" class="rounded-md px-2 py-1"
+                  :class="dailyRun && !dailyRun.steps.some(old => old.key === step.key)
+                    ? 'bg-violet-500/10 font-medium text-[var(--color-accent-text)]'
+                    : 'bg-zinc-500/5 text-[var(--color-fg-secondary)]'">
+                  {{ index + 1 }}. {{ step.label }}
+                </li>
+              </ol>
+              <template v-if="dailyRun">
+                <p role="status" aria-live="polite" class="text-xs">{{ dailyRun.message }}</p>
+                <p class="text-xs text-[var(--color-muted)]">{{ dailyActive || dailyResume ? '本轮' : '上轮' }}前三步运单日期范围：{{ dailyRun.start }} 至 {{ dailyRun.end }}（续跑沿用本轮范围）</p>
+                <details v-if="dailyRun.steps.length" :open="showDaily" class="text-xs">
+                  <summary class="cursor-pointer text-[var(--color-accent-text)]">
+                    {{ dailyActive || dailyResume ? '本轮步骤' : '上轮结果' }} · 已完成 {{ finishedSteps }}/{{ dailyRun.steps.length }}
+                  </summary>
+                <ol class="step-list mt-2 grid gap-2">
+                  <li v-for="(step, index) in dailyRun.steps" :key="step.key" class="min-w-0 rounded-lg border border-[var(--color-border)] px-3 py-2"
+                    :class="{ 'col-span-full': step.scheduleChanges?.length, 'bg-violet-500/5': step.status === 'running' }">
+                    <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span>{{ index + 1 }}. {{ step.label }}</span>
+                      <NTag size="small" :bordered="false" :type="step.status === 'done' ? 'success' : step.status === 'partial' ? 'warning' : step.status === 'running' ? 'info' : 'default'">{{ dailyLabels[step.status] }}</NTag>
+                    </div>
+                    <p v-if="step.message" class="mt-1 text-xs break-all text-[var(--color-muted)]">{{ step.key === 'carrier' ? displayCarrier(step.message) : step.message }}</p>
+                    <p v-if="step.candidateCount != null" class="mt-1 text-xs text-[var(--color-muted)]">本阶段候选 {{ step.candidateCount }}，已处理 {{ step.completedCount }}，待处理 {{ step.pendingCount }}</p>
+                    <div v-if="step.scheduleChanges?.length" class="mt-2 max-h-72 overflow-auto">
+                      <table class="w-full text-left text-xs">
+                        <thead class="sticky top-0 bg-[var(--color-panel)] text-secondary">
+                          <tr>
+                            <th scope="col" class="p-2">航次 / 挂靠</th>
+                            <th v-for="column in scheduleDateColumns" :key="column.key" scope="col" class="whitespace-nowrap p-2">{{ column.label }}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr v-for="change in step.scheduleChanges" :key="change.key.join('/')" class="border-t border-[var(--color-border)]">
+                            <td class="min-w-40 p-2 align-top">
+                              <div class="font-medium">{{ change.voyage }}</div>
+                              <div class="text-secondary">{{ change.origin }} → {{ change.destination }}</div>
+                            </td>
+                            <td v-for="column in scheduleDateColumns" :key="column.key" class="whitespace-nowrap p-2 align-top tabular-nums">
+                              <div class="text-secondary">旧 {{ change.before[column.key] || '—' }}</div>
+                              <div :class="{ 'font-semibold text-[var(--tag-teal-fg)]': change.after[column.key] !== change.before[column.key] }">
+                                新 {{ change.after[column.key] || '—' }}
+                              </div>
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                  </li>
+                </ol>
+                </details>
+              </template>
+            </div>
+          </details>
+          <div v-if="dailyRun?.steps.some(issueCount)" class="flex flex-wrap gap-2">
+            <NButton v-for="step in dailyRun.steps.filter(issueCount)" :key="step.key"
+              size="small" type="warning" secondary @click="openStepIssues(step)">
+              {{ step.label }} · {{ issueCount(step) }} 条异常 ›
+            </NButton>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 border-t border-[var(--color-border)] pt-2 text-xs">
+            <strong>新一轮同步范围</strong>
+            <NSpace align="center" wrap>
+              <span class="text-xs text-[var(--color-fg-secondary)]">开始日期</span>
+              <NDatePicker
+                v-model:value="dpsTransitTimeStartTs"
+                type="date"
+                size="small"
+                clearable
+                class="w-40"
+                placeholder="默认当月首日"
+              />
+              <span class="text-xs text-[var(--color-fg-secondary)]">结束日期</span>
+              <NDatePicker
+                v-model:value="dpsTransitTimeEndTs"
+                type="date"
+                size="small"
+                clearable
+                class="w-40"
+                placeholder="默认当月末日"
+              />
+
+            </NSpace>
+            <span class="text-[var(--color-muted)]">在途按发运时间，提货中和已入仓按下单时间。续跑沿用原范围。</span>
+          </div>
+        </section>
+
+        <div class="panel mt-2 px-3 pb-3">
+          <nav class="flex gap-4 overflow-x-auto border-b border-[var(--color-border)]" aria-label="计划任务视图">
+            <button v-for="item in panels" :key="item.id" type="button" class="panel-choice"
+              :aria-pressed="panel === item.id" @click="panel = item.id">
+              <component :is="item.icon" :size="15" />{{ item.label }}
+              <span v-if="item.id === 'records'" class="text-xs tabular-nums">{{ jobsTotal }}</span>
+            </button>
+          </nav>
+        <section v-show="panel === 'settings'">
+          <div class="my-3 flex items-center justify-between gap-2">
+            <span class="text-xs text-[var(--color-muted)]">保存后立即生效，后台每 60 秒检查一次。</span>
+            <NButton size="small" type="primary" :loading="saving" @click="onSave">保存配置</NButton>
+          </div>
           <NForm label-placement="left" label-width="120" size="small">
             <NFormItem label="内部轨迹">
               <NSpace align="center">
@@ -657,63 +791,20 @@ onMounted(load)
             <NFormItem label="明细状态同步">
               <NSpace align="center">
                 <span class="text-xs text-[var(--color-muted)]">
-                  按 waybillId 拉取明细状态（需已配置 dps_route_status_query）
+                  更新有 DPS 运单 ID 的运单，跳过已签收和已取消
                 </span>
                 <NButton
                   size="tiny"
                   :loading="runningDpsRouteStatusSync"
                   @click="onRunDpsRouteStatusSync"
                 >
-                  更新全部明细状态
+                  更新未签收明细
                 </NButton>
               </NSpace>
             </NFormItem>
             <NFormItem label="DPS 运单同步">
               <NSpace vertical :size="8" class="w-full max-w-3xl">
-                <section class="rounded-lg border border-[var(--color-border)] p-3 space-y-3" aria-label="每日同步">
-                  <div class="flex items-center justify-between gap-2">
-                    <strong class="text-sm">每日同步</strong>
-                    <NTag size="small" :bordered="false" :type="dailyActive ? 'info' : 'default'">
-                      {{ dailyConfigured ? '授权已配置' : '尚未配置授权' }}
-                    </NTag>
-                  </div>
-                  <NInput v-model:value="dailyAuthorization" type="password" show-password-on="click"
-                    :disabled="dailyActive || dailyStarting" :maxlength="16384" autocomplete="off"
-                    :placeholder="dailyConfigured ? '粘贴新 Authorization；留空沿用已保存授权' : '粘贴 DPS Authorization'"
-                    aria-label="DPS Authorization" />
-                  <NSpace align="center" wrap>
-                    <NButton type="primary" :loading="dailyStarting" :disabled="!dailyLoaded || !!dailyStatusError || dailyActive || (!dailyConfigured && !dailyAuthorization.trim())"
-                      @click="onStartDailySync">
-                      {{ dailyActive ? '每日同步进行中' : dailyResume ? '保存并继续未完成同步' : '保存并开始每日同步' }}
-                    </NButton>
-                    <span class="text-xs text-[var(--color-muted)]">后台执行，离开页面不影响任务</span>
-                    <NPopconfirm v-if="dailyResume" @positive-click="onCloseDailySync">
-                      <template #trigger><NButton size="small" :disabled="dailyStarting || !!dailyStatusError">结束本轮并保留结果</NButton></template>
-                      结束后仍保留未完成及失败结果，不会标记为全部成功。确认后可以开始新一轮同步。
-                    </NPopconfirm>
-                  </NSpace>
-                  <p v-if="dailyStatusError" role="alert" class="text-xs text-red-500">{{ dailyStatusError }}</p>
-                  <p class="text-xs text-[var(--color-muted)]">提货中 → 已入仓 → 在途 → 内部轨迹 → 承运商轨迹 → 明细状态</p>
-                  <template v-if="dailyRun">
-                    <p role="status" aria-live="polite" class="text-xs">{{ dailyRun.message }}</p>
-                    <p class="text-xs text-[var(--color-muted)]">本轮日期范围：{{ dailyRun.start }} 至 {{ dailyRun.end }}（续跑沿用本轮范围）</p>
-                    <ol class="space-y-2">
-                      <li v-for="(step, index) in dailyRun.steps" :key="step.key" class="rounded border border-[var(--color-border)] px-3 py-2">
-                        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-                          <span>{{ index + 1 }}. {{ step.label }}</span>
-                          <NTag size="small" :bordered="false" :type="step.status === 'done' ? 'success' : step.status === 'partial' ? 'warning' : step.status === 'running' ? 'info' : 'default'">{{ dailyLabels[step.status] }}</NTag>
-                        </div>
-                        <p v-if="step.message" class="mt-1 text-xs break-all text-[var(--color-muted)]">{{ step.key === 'carrier' ? displayCarrier(step.message) : step.message }}</p>
-                        <p v-if="step.candidateCount != null" class="mt-1 text-xs text-[var(--color-muted)]">本阶段候选 {{ step.candidateCount }}，已处理 {{ step.completedCount }}，待处理 {{ step.pendingCount }}</p>
-                        <p v-if="step.key === 'carrier' && !carrierVisible && step.errors?.length" class="mt-1 text-xs text-red-500">错误 {{ step.errors.length }} 条，详情 ***</p>
-                        <template v-else>
-                          <p v-for="(issue, i) in step.errors" :key="i" class="mt-1 text-xs break-all text-red-500">{{ issue }}</p>
-                        </template>
-                      </li>
-                    </ol>
-                  </template>
-                  <p class="text-xs text-[var(--color-muted)]">下方日期范围用于新一轮同步：在途按发运时间，提货中/已入仓按下单时间。失败的列表步骤继续时会重新核对；后端重启后需手动继续。</p>
-                </section>
+
                 <NSpace align="center" wrap>
                   <NButton
                     size="small"
@@ -773,32 +864,10 @@ onMounted(load)
                   三项均为每日批处理（约 24 小时，默认关闭）。在途用发运时间 transitTimeDateRange；提货中/已入仓用下单时间
                   orderTime（日期控件共用）。
                 </p>
-                <NSpace align="center" wrap>
-                  <span class="text-xs text-[var(--color-fg-secondary)]">发运开始</span>
-                  <NDatePicker
-                    v-model:value="dpsTransitTimeStartTs"
-                    type="date"
-                    size="small"
-                    clearable
-                    class="w-40"
-                    placeholder="默认当月首日"
-                  />
-                  <span class="text-xs text-[var(--color-fg-secondary)]">发运结束</span>
-                  <NDatePicker
-                    v-model:value="dpsTransitTimeEndTs"
-                    type="date"
-                    size="small"
-                    clearable
-                    class="w-40"
-                    placeholder="默认当月末日"
-                  />
-                  <span class="text-[10px] text-[var(--color-muted)]">
-                    开始 00:00:00 · 结束 23:59:59
-                  </span>
-                </NSpace>
+
               </NSpace>
             </NFormItem>
-            <NFormItem label="订单流转">
+            <NFormItem v-if="isModuleEnabled(ORDER_FLOW_MODULE)" label="订单流转">
               <OrderFlowSyncControl />
             </NFormItem>
             <NFormItem label="启动延迟">
@@ -816,9 +885,8 @@ onMounted(load)
           </NForm>
         </section>
 
-        <section class="panel p-4">
-          <h3 class="mb-3 text-sm font-medium text-[var(--color-fg-emphasis)]">任务说明</h3>
-          <div class="space-y-3">
+        <section v-show="panel === 'help'">
+          <div class="mt-3 space-y-3">
             <article
               v-for="task in overview.tasks"
               :key="task.id"
@@ -839,15 +907,15 @@ onMounted(load)
           </p>
         </section>
 
-        <section class="panel flex min-h-0 flex-col p-4">
-          <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <h3 class="text-sm font-medium text-[var(--color-fg-emphasis)]">执行记录</h3>
+        <section v-show="panel === 'records'">
+          <div class="my-2 flex items-center gap-2">
+            <span class="text-xs text-[var(--color-muted)]">任务类型</span>
             <NSelect
               v-model:value="jobSourceFilter"
               :options="jobSourceOptions"
               size="small"
-              class="w-36"
-              placeholder="类型"
+              style="width: 10rem"
+              placeholder="全部类型"
               clearable
               @update:value="onJobSourceChange"
             />
@@ -870,7 +938,37 @@ onMounted(load)
             />
           </div>
         </section>
+        </div>
       </template>
     </NSpin>
+    <SyncIssueDrawer ref="issueDrawer" />
   </div>
 </template>
+
+<style scoped>
+.schedule-page { container-type: inline-size; }
+.daily-head::-webkit-details-marker { display: none; }
+details[open] .daily-chevron { transform: rotate(180deg); }
+.panel-choice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 2px;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--color-muted);
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+}
+.panel-choice:hover, .panel-choice[aria-pressed="true"] { color: var(--color-accent-text); }
+.panel-choice[aria-pressed="true"] { border-color: currentColor; font-weight: 600; }
+@container (min-width: 36rem) {
+  .task-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .step-list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (min-width: 60rem) {
+  .task-cards { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .step-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+</style>

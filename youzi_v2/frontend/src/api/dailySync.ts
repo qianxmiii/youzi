@@ -1,6 +1,9 @@
 import { api } from '@/api/client'
 
+type ScheduleDates = Record<'etd' | 'atd' | 'eta' | 'ata', string | null>
+
 export interface DailySyncStep {
+  jobId?: string
   key: string
   label: string
   status: 'pending' | 'running' | 'done' | 'partial'
@@ -11,6 +14,14 @@ export interface DailySyncStep {
   candidateCount?: number
   completedCount?: number
   pendingCount?: number
+  scheduleChanges?: {
+    key: string[]
+    voyage: string
+    origin: string
+    destination: string
+    before: ScheduleDates
+    after: ScheduleDates
+  }[]
 }
 export interface DailySyncRun {
   id: string
@@ -23,7 +34,7 @@ export interface DailySyncRun {
   authorizationSaved?: boolean
 }
 export function getDailySync() {
-  return api<{configured: boolean; run: DailySyncRun | null}>('/api/v1/daily-sync')
+  return api<{configured: boolean; run: DailySyncRun | null; nextSteps?: Pick<DailySyncStep, 'key' | 'label'>[]}>('/api/v1/daily-sync')
 }
 export function startDailySync(body: {authorization: string; resumeId?: string; start?: string | null; end?: string | null}) {
   return api<DailySyncRun>('/api/v1/daily-sync', {method: 'POST', body, retry: 0, timeout: 30_000})

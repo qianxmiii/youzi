@@ -1,7 +1,25 @@
 <script setup lang="ts">
-import { RefreshCw } from 'lucide-vue-next'
-import { NTooltip } from 'naive-ui'
 import { ICON_STROKE } from '@/constants/icons'
+import { Activity, RefreshCw } from 'lucide-vue-next'
+import { NButton, NTooltip } from 'naive-ui'
+import { useRouter } from 'vue-router'
+import { useDailySync } from '@/composables/useDailySync'
+
+const router = useRouter()
+const {
+  dailyRun, dailyConfigured, dailyStarting, dailyStatusError, dailyLoaded,
+  dailyActive, dailyResume, finishedSteps, submit, refresh,
+} = useDailySync()
+
+function openDaily() {
+  void router.push({ name: 'scheduled-tasks', hash: '#daily-sync' })
+}
+
+function sync() {
+  if (dailyStatusError.value) return refresh()
+  if (dailyActive.value || !dailyConfigured.value || dailyRun.value?.status === 'waiting_authorization') return openDaily()
+  return submit()
+}
 
 const props = defineProps<{
   generatedAt?: string | null
@@ -42,44 +60,56 @@ function onRefresh() {
       </p>
     </div>
 
-    <div class="workbench-header__actions shrink-0">
-      <NTooltip placement="bottom-end" :show-arrow="false">
-        <template #trigger>
-          <span
-            class="workbench-header__time tabular-nums"
-            :title="generatedAt || undefined"
-          >
-            数据更新于 {{ formatUpdated(generatedAt) }}
+    <div class="flex flex-wrap items-center gap-2">
+      <NButton size="small" quaternary @click="openDaily">同步详情</NButton>
+      <NButton size="small" type="primary" :loading="dailyStarting"
+        :disabled="!dailyLoaded && !dailyStatusError" @click="sync">
+        <template #icon><Activity :size="16" /></template>
+        <template v-if="dailyStatusError">重试读取</template>
+        <template v-else-if="dailyActive">同步中 {{ finishedSteps }}/{{ dailyRun?.steps.length }}</template>
+        <template v-else-if="dailyLoaded && !dailyConfigured">配置每日同步</template>
+        <template v-else-if="dailyRun?.status === 'waiting_authorization'">更新同步授权</template>
+        <template v-else>{{ dailyResume ? '继续同步' : '每日同步' }}</template>
+      </NButton>
+      <div class="workbench-header__actions shrink-0">
+        <NTooltip placement="bottom-end" :show-arrow="false">
+          <template #trigger>
+            <span
+              class="workbench-header__time tabular-nums"
+              :title="generatedAt || undefined"
+            >
+              数据更新于 {{ formatUpdated(generatedAt) }}
+            </span>
+          </template>
+          <span class="text-xs">
+            {{ generatedAt ? `数据时间：${generatedAt}` : '首次进入时自动加载' }}
           </span>
-        </template>
-        <span class="text-xs">
-          {{ generatedAt ? `数据时间：${generatedAt}` : '首次进入时自动加载' }}
-        </span>
-      </NTooltip>
+        </NTooltip>
 
-      <NTooltip placement="bottom-end" :show-arrow="false">
-        <template #trigger>
-          <button
-            type="button"
-            class="workbench-refresh"
-            :class="{ 'workbench-refresh--busy': refreshing }"
-            :disabled="disabled || refreshing"
-            aria-label="刷新工作台数据"
-            @click="onRefresh"
-          >
-            <RefreshCw
-              class="workbench-refresh__icon"
-              :class="{ 'workbench-refresh__icon--spin': refreshing }"
-              :stroke-width="ICON_STROKE"
-            />
-            <span class="workbench-refresh__label">{{ refreshing ? '更新中' : '刷新' }}</span>
-          </button>
-        </template>
-        <span class="text-xs leading-relaxed">
-          重新拉取工作台数据（明细状态、今日动态、到港等）<br />
-          不整页空白，仅更新数字与列表
-        </span>
-      </NTooltip>
+        <NTooltip placement="bottom-end" :show-arrow="false">
+          <template #trigger>
+            <button
+              type="button"
+              class="workbench-refresh"
+              :class="{ 'workbench-refresh--busy': refreshing }"
+              :disabled="disabled || refreshing"
+              aria-label="刷新工作台数据"
+              @click="onRefresh"
+            >
+              <RefreshCw
+                class="workbench-refresh__icon"
+                :class="{ 'workbench-refresh__icon--spin': refreshing }"
+                :stroke-width="ICON_STROKE"
+              />
+              <span class="workbench-refresh__label">{{ refreshing ? '更新中' : '刷新' }}</span>
+            </button>
+          </template>
+          <span class="text-xs leading-relaxed">
+            重新拉取工作台数据（明细状态、今日动态、到港等）<br />
+            不整页空白，仅更新数字与列表
+          </span>
+        </NTooltip>
+      </div>
     </div>
   </header>
 </template>

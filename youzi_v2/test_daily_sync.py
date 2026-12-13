@@ -48,7 +48,7 @@ class DailySyncTests(unittest.TestCase):
         self.queue.pop(0)()
         return self.manager.latest()
 
-    def test_six_steps_order_and_no_secret_in_api_or_history(self):
+    def test_seven_steps_order_and_no_secret_in_api_or_history(self):
         first = self.start()
         self.assertEqual(first['status'], 'queued')
         self.assertEqual(self.order, [])
@@ -61,6 +61,107 @@ class DailySyncTests(unittest.TestCase):
         self.assertTrue(cfg['untouched']['example'])
         self.assertEqual(cfg['dps_authorization'], 'Bearer EXAMPLE-NEW')
         self.assertEqual(list_tasks(self.db)[0]['managedBy'], 'server')
+
+    def test_payment_resumes_after_second_batch_auth_expiry(self):
+        from .services import shipment_dps_sync as sync
+        self.db.conn.execute("""CREATE TABLE shipments(
+            id TEXT, shipment_no TEXT, payment_status TEXT, status_code TEXT,
+            receivable_cny REAL, updated_time TEXT)""")
+        self.db.conn.executemany("INSERT INTO shipments VALUES (?,?,'UNPAID','3',NULL,'old')",
+                                 [(str(i), f"demo-{i:03}") for i in range(51)])
+        self.db.conn.commit()
+        repo = SimpleNamespace(_database=self.db)
+        self.runners["payment"] = lambda *_: sync.sync_unpaid_shipments(repo, self.path)
+        calls = []
+
+        def fetch(chunk, _):
+            calls.append(chunk)
+            if len(calls) == 2:
+                raise gate.DpsAuthorizationExpired()
+            return {"rows": [{"odd": sn, "clientVerifyStatus": 0} for sn in chunk]}, None
+
+        with patch.object(sync, "query_shipments_by_order", side_effect=fetch):
+            self.start()
+            first = self.finish()
+            self.assertEqual(first["status"], "waiting_authorization")
+            self.assertEqual(first["steps"][3]["completedCount"], 50)
+            self.manager.start("", resume_id=first["id"])
+            self.assertEqual(self.finish()["status"], "done")
+        self.assertEqual([len(chunk) for chunk in calls], [50, 1, 1])
+        self.assertEqual(calls[1], calls[2])
+
+    def test_unpaid_only_retries_missing_and_preserves_local_changes(self):
+        from .services import shipment_dps_sync as sync
+        self.db.conn.execute("""CREATE TABLE shipments(
+            id TEXT, shipment_no TEXT, payment_status TEXT, status_code TEXT,
+            receivable_cny REAL, updated_time TEXT, note TEXT)""")
+        for number, status, paid in [
+            ("covered", "2", "UNPAID"), ("cancelled", "4", "UNPAID"), ("paid", "3", "PAID"),
+            ("delivered", "3", "UNPAID"), ("pending", "2", "UNPAID"), ("unknown", "3", None),
+            ("race", "3", "UNPAID"), ("invalid", "2", "UNPAID"),
+        ]:
+            self.db.conn.execute("INSERT INTO shipments VALUES (?,?,?,?,10,'old','keep')",
+                                 ("id-" + number, number, paid, status))
+        self.db.conn.commit()
+        repo = SimpleNamespace(_database=self.db)
+
+        def transit(*_):
+            gate.runtime.get().step["paymentCovered"] = ["id-covered"]
+            return {"total": 1}
+
+        self.runners["transit"] = transit
+        self.runners["payment"] = lambda *_: sync.sync_unpaid_shipments(repo, self.path)
+        calls = []
+
+        def fetch(chunk, _):
+            calls.append(set(chunk))
+            if len(calls) == 1:
+                self.db.conn.execute("UPDATE shipments SET payment_status='PAID' WHERE shipment_no='race'")
+                self.db.conn.commit()
+                rows = [
+                    {"odd": "delivered", "clientVerifyStatus": 1, "params": {"receivable": "15"}, "status": "0"},
+                    {"odd": "unknown", "clientVerifyStatus": "0"},
+                    {"odd": "invalid", "clientVerifyStatus": "1.5"},
+                    {"odd": "race", "clientVerifyStatus": 0, "receivable": 50},
+                    {"odd": "cancelled", "clientVerifyStatus": 1},
+                    {"odd": "unexpected", "clientVerifyStatus": 1},
+                ]
+            else:
+                rows = [{"odd": sn, "clientVerifyStatus": 0, "receivable": 0} for sn in chunk]
+            return {"rows": rows}, None
+
+        with patch.object(sync, "query_shipments_by_order", side_effect=fetch):
+            self.start()
+            first = self.finish()
+            self.assertEqual(first["status"], "partial")
+            self.assertEqual(first["steps"][3]["pendingCount"], 2)
+            self.assertNotIn("id-covered", json.dumps(first))
+            self.manager.start("", resume_id=first["id"])
+            self.assertEqual(self.finish()["status"], "done")
+        self.assertEqual(calls, [{"delivered", "pending", "unknown", "race", "invalid"}, {"invalid", "pending"}])
+        records = {sn: values for sn, *values in self.db.conn.execute(
+            "SELECT shipment_no,payment_status,receivable_cny,status_code,note FROM shipments")}
+        self.assertEqual(records["delivered"], ["PAID", 15, "3", "keep"])
+        self.assertEqual(records["race"][:2], ["PAID", 10])
+        self.assertEqual(records["unknown"][:2], ["UNPAID", 10])
+        self.assertEqual(records["pending"][:2], ["UNPAID", 0])
+        self.assertEqual(records["cancelled"][0], "UNPAID")
+        self.assertNotIn("unexpected", records)
+
+    def test_vessel_schedule_dates_remain_in_task_history(self):
+        change = {
+            'key': ['voyage', 'origin', 'destination'], 'voyage': 'TEST V1',
+            'origin': 'Origin', 'destination': 'Destination',
+            'before': {'etd': '2026-12-01', 'eta': '2026-12-15'},
+            'after': {'etd': '2026-12-02', 'eta': '2026-12-18'},
+        }
+        self.runners['vessel_schedule'] = lambda *_: {'total': 1, 'updated': 1, 'scheduleChanges': [change]}
+        self.start()
+        result = self.finish()
+        self.assertEqual(result['steps'][-1]['scheduleChanges'], [change])
+        history = list_tasks(self.db)[0]['details']
+        self.assertIn('2026-12-01 → 2026-12-02', history)
+        self.assertIn('2026-12-15 → 2026-12-18', history)
 
     def test_invalid_authorization_does_not_save_or_create_job(self):
         self.manager.validator = Mock(side_effect=ValueError('验证失败'))
@@ -103,20 +204,21 @@ class DailySyncTests(unittest.TestCase):
 
     def test_running_and_resumable_history_cannot_be_deleted(self):
         from .db.task_history import delete_task
-        self.runners['route'] = lambda *_: {'failed':1}
+        self.runners['dps_tracking'] = lambda *_: {'failed':1}
         first=self.start()
         with self.assertRaises(ValueError): delete_task(self.db, first['id'])
         self.finish()
         with self.assertRaises(ValueError): delete_task(self.db, first['id'])
 
     def test_close_retains_failed_history_and_allows_new_round(self):
-        self.runners['route'] = lambda *_: {'failed':1}
+        self.runners['dps_tracking'] = lambda *_: {'failed':1}
         first=self.start(); self.finish()
         closed=self.manager.close(first['id'])
         self.assertEqual(closed['status'],'closed')
         self.assertEqual(list_tasks(self.db)[0]['state'],'failed')
         self.assertFalse(list_tasks(self.db)[0]['resumable'])
-        self.assertEqual(closed['steps'][-1]['stats']['failed'],1)
+        tracking_step = next(step for step in closed['steps'] if step['key'] == 'dps_tracking')
+        self.assertEqual(tracking_step['stats']['failed'], 1)
         next_run=self.start()
         self.assertNotEqual(next_run['id'],first['id'])
         self.finish()
@@ -167,11 +269,11 @@ class DailySyncTests(unittest.TestCase):
                 attempts.append(row['id'])
                 if row['id'] == 'EXAMPLE-B' and attempt[0] == 1: gate.retry_item()
             return {'total':len(rows), 'errors':['example error'] if attempt[0] == 1 else []}
-        self.runners['internal'] = rows_runner
+        self.runners['dps_tracking'] = rows_runner
         self.start(); first = self.finish()
         self.assertEqual(first['status'],'partial')
-        self.assertEqual(first['steps'][3]['pendingCount'],1)
-        self.assertEqual(self.order, ['pickup','warehoused','transit','carrier','route'])
+        self.assertEqual(first['steps'][4]['pendingCount'],1)
+        self.assertEqual(self.order, ['pickup','warehoused','transit','payment','carrier','vessel_schedule'])
         self.manager.start('', resume_id=first['id'])
         second = self.finish()
         self.assertEqual(second['status'],'done')
@@ -182,7 +284,7 @@ class DailySyncTests(unittest.TestCase):
         def fail(start,end,log):
             log('Bearer EXAMPLE-NEW')
             return {'errors':['echo Bearer EXAMPLE-NEW']}
-        self.runners['route'] = fail
+        self.runners['dps_tracking'] = fail
         self.start(); self.finish()
         self.assertNotIn('EXAMPLE-NEW',json.dumps(self.manager.latest()))
         self.assertNotIn('EXAMPLE-NEW',json.dumps(list_tasks(self.db)))

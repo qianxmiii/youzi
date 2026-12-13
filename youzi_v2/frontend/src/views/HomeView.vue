@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { useWorkspaceRefresh } from '@/composables/useWorkspaceRefresh'
 import { onMounted, ref } from 'vue'
 import { useMessage } from 'naive-ui'
 import { getWorkbenchOverview, type WorkbenchOverview } from '@/api/workbench'
+import WorkbenchTodoList from '@/components/home/WorkbenchTodoList.vue'
 import WorkbenchHeader from '@/components/home/WorkbenchHeader.vue'
 import WorkbenchFocusMetrics from '@/components/home/WorkbenchFocusMetrics.vue'
 import WorkbenchArrivalTimeline from '@/components/home/WorkbenchArrivalTimeline.vue'
@@ -13,16 +15,20 @@ const refreshing = ref(false)
 const data = ref<WorkbenchOverview | null>(null)
 const loadError = ref('')
 
+let pendingRefresh = false
 async function load(opts: { silent?: boolean } = {}) {
+  if (refreshing.value || loading.value) {
+    pendingRefresh = true
+    return
+  }
   if (opts.silent) {
-    if (refreshing.value) return
     refreshing.value = true
   } else {
     loading.value = true
   }
   loadError.value = ''
   try {
-    const next = await getWorkbenchOverview({ todoLimit: 1, arrivalLimit: 8 })
+    const next = await getWorkbenchOverview({ todoLimit: 12, arrivalLimit: 8 })
     data.value = next
   } catch (e) {
     const msg = e instanceof Error ? e.message : '加载失败'
@@ -35,21 +41,33 @@ async function load(opts: { silent?: boolean } = {}) {
   } finally {
     loading.value = false
     refreshing.value = false
+    if (pendingRefresh) {
+      pendingRefresh = false
+      void load({ silent: true })
+    }
   }
 }
 
 onMounted(() => {
   void load()
 })
+useWorkspaceRefresh(() => load({ silent: true }))
 </script>
 
 <template>
-  <div class="scrollbar-subtle flex h-full min-h-0 w-full flex-col gap-4 overflow-y-auto">
+  <div class="scrollbar-subtle flex h-full min-h-0 w-full flex-col gap-2 overflow-y-auto">
     <WorkbenchHeader
       :generated-at="data?.generatedAt"
       :refreshing="refreshing"
       :disabled="loading && !data"
       @refresh="load({ silent: true })"
+    />
+
+    <WorkbenchFocusMetrics
+      :focus="data?.focus ?? null"
+      :loading="loading"
+      :error="data?.focus?.available === false ? data?.focus?.error : loadError || null"
+      @retry="load()"
     />
 
     <WorkbenchRouteStatusFunnel
@@ -60,19 +78,22 @@ onMounted(() => {
       @retry="load()"
     />
 
-    <WorkbenchFocusMetrics
-      :focus="data?.focus ?? null"
-      :loading="loading"
-      :error="data?.focus?.available === false ? data?.focus?.error : loadError || null"
-      @retry="load()"
-    />
-
-    <WorkbenchArrivalTimeline
-      :items="data?.arrivals?.items ?? []"
-      :loading="loading"
-      :available="data?.arrivals?.available"
-      :error="data?.arrivals?.error"
-      @retry="load()"
-    />
+    <div class="grid shrink-0 grid-cols-1 gap-2 xl:grid-cols-2">
+      <WorkbenchTodoList
+        :items="data?.todos?.items ?? []"
+        :by-kind="data?.todos?.byKind"
+        :loading="loading"
+        :available="data?.todos?.available"
+        :error="data?.todos?.error"
+        @retry="load()"
+      />
+      <WorkbenchArrivalTimeline
+        :items="data?.arrivals?.items ?? []"
+        :loading="loading"
+        :available="data?.arrivals?.available"
+        :error="data?.arrivals?.error"
+        @retry="load()"
+      />
+    </div>
   </div>
 </template>

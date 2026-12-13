@@ -4,14 +4,15 @@ from pydantic import BaseModel, SecretStr, Field
 
 from ..context import (
     _database, LOGISTICS_CONFIG_PATH, shipments_repo, internal_tracking_repo,
-    carrier_tracking_repo, tracking_jobs_repo,
+    carrier_tracking_repo, tracking_jobs_repo, vessel_schedules_repo,
 )
-from ..services.daily_sync import DailySyncManager
-from ..services.shipment_dps_sync import run_shipment_dps_sync_batch
+from ..services.daily_sync import DailySyncManager, STEPS
+from ..services.shipment_dps_sync import run_shipment_dps_sync_batch, sync_unpaid_shipments
 from ..services.tracking_sync import sync_all_tracking
 from ..services.carrier_tracking_sync import sync_carrier_tracking
 from ..services.shipment_dps_route_status_sync import sync_route_status_by_waybill_ids
 from ..services.shipment_dps_sync_settings import get_shipment_dps_sync_settings
+from ..services.vessel_schedule_sync import sync_bound_vessel_schedules
 
 router = APIRouter(tags=['daily-sync'])
 
@@ -25,6 +26,10 @@ def _dps(variant):
 
 manager = DailySyncManager(_database, LOGISTICS_CONFIG_PATH, {
     'pickup': _dps('pickup'), 'warehoused': _dps('warehoused'), 'transit': _dps('default'),
+    'payment': lambda start, end, log: sync_unpaid_shipments(shipments_repo, LOGISTICS_CONFIG_PATH, log=log),
+    'dps_tracking': lambda start, end, log: sync_route_status_by_waybill_ids(
+        shipments_repo, LOGISTICS_CONFIG_PATH, log=log,
+    ),
     'internal': lambda start, end, log: sync_all_tracking(
         shipments_repo, internal_tracking_repo, LOGISTICS_CONFIG_PATH,
         jobs_repo=tracking_jobs_repo, trigger='manual', log=log,
@@ -36,6 +41,7 @@ manager = DailySyncManager(_database, LOGISTICS_CONFIG_PATH, {
     'route': lambda start, end, log: sync_route_status_by_waybill_ids(
         shipments_repo, LOGISTICS_CONFIG_PATH, log=log,
     ),
+    'vessel_schedule': lambda start, end, log: sync_bound_vessel_schedules(vessel_schedules_repo, log=log),
 })
 
 
@@ -48,7 +54,11 @@ class DailySyncStart(BaseModel):
 
 @router.get('/api/v1/daily-sync')
 def daily_sync_status():
-    return {'configured': manager.configured(), 'run': manager.latest()}
+    return {
+        'configured': manager.configured(),
+        'run': manager.latest(),
+        'nextSteps': [{'key': key, 'label': label} for key, label in STEPS],
+    }
 
 
 @router.post('/api/v1/daily-sync', status_code=202)

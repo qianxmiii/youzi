@@ -31,6 +31,7 @@ export interface WorkbenchTodosModule {
   available: boolean
   error?: string | null
   items: WorkbenchTodoItem[]
+  byKind?: Partial<Record<WorkbenchTodoKind, WorkbenchTodoItem[]>>
 }
 
 export type WorkbenchArrivalDayGroup = 'past' | 'today' | 'forward'

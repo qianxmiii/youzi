@@ -1,3 +1,4 @@
+import { observeServerRun } from './useWorkspaceRefresh'
 import { reactive, ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
 import router from '@/router'
@@ -32,6 +33,9 @@ export async function loadTaskHistory(reset = true) {
       const historical = row.managedBy !== 'server' && !activeRequest
       if (existing?.managedBy === 'server' || existing?.managedBy === 'request' || (existing?.historical && row.managedBy === 'request')) {
         const justFinished = existing.state === 'running' && row.state !== 'running'
+        if (row.managedBy === 'server' && (justFinished || row.state === 'running')) {
+          observeServerRun(row.id, row.state === 'running')
+        }
         Object.assign(existing,row,{historical,unseen:existing.unseen || justFinished})
       } else if (!existing) tasks.push({...row, historical, unseen:false})
     }

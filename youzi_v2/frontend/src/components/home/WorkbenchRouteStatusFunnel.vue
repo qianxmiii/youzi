@@ -281,7 +281,7 @@ function pipelineLabel(code: string, fallback: string) {
 
 .wb-detail,
 .wb-today {
-  padding: 1rem 1.05rem 1.1rem;
+  padding: 0.75rem;
 }
 
 .wb-detail__head {
@@ -374,8 +374,8 @@ function pipelineLabel(code: string, fallback: string) {
   align-items: flex-start;
   justify-content: center;
   gap: 0.35rem;
-  min-height: 4.75rem;
-  padding: 0.85rem 1rem;
+  min-height: 4rem;
+  padding: 0.55rem 0.75rem;
   border-radius: 0.75rem;
   border: 1px solid var(--color-border);
   text-align: left;
@@ -504,7 +504,7 @@ function pipelineLabel(code: string, fallback: string) {
 .wb-process__card {
   --node-accent: var(--color-muted);
   display: flex;
-  min-height: 6.75rem;
+  min-height: 5.75rem;
   flex-direction: column;
   align-items: stretch;
   padding: 0.55rem 0.65rem 0.6rem;

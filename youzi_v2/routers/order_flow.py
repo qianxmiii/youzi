@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from ..context import LOGISTICS_CONFIG_PATH, _database
 from ..db.order_flow_repository import OrderFlowRepository
+from ..services.module_settings import ORDER_FLOW_MODULE, module_enabled
 from ..services.order_flow_settings import (
     get_order_flow_list_seen_at,
     get_order_flow_poll_settings,
@@ -17,7 +18,13 @@ from ..services.order_flow_settings import (
 )
 from ..services.order_flow_sync import run_order_flow_sync
 
-router = APIRouter(tags=["order-flow"])
+
+def require_order_flow_enabled():
+    if not module_enabled(_database, ORDER_FLOW_MODULE):
+        raise HTTPException(status_code=409, detail="订单流转模块已停用")
+
+
+router = APIRouter(tags=["order-flow"], dependencies=[Depends(require_order_flow_enabled)])
 _repo = OrderFlowRepository(_database)
 
 

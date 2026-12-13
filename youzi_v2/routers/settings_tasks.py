@@ -1,10 +1,44 @@
-from fastapi import APIRouter, HTTPException
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel
 
 from ..context import *
+from ..services.module_settings import list_modules, save_module_enabled
+from ..services.shipment_data_issues import shipment_data_issues
 from ..schemas.wecom_webhook import WecomWebhookTestBody, WecomWebhookTestResult
 from ..services.wecom_webhook import send_wecom_text
 
 router = APIRouter()
+
+
+@router.get("/api/v1/admin/shipment-data-issues")
+def list_shipment_data_issues(
+    kind: Literal["channel", "carrier"] = "channel",
+    issue: Literal["empty", "missing_code", "missing_name", "missing_vendor"] | None = None,
+    code: str = "",
+    limit: int = Query(30, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+):
+    return shipment_data_issues(_database, LOGISTICS_CONFIG_PATH, kind, issue=issue, code=code, limit=limit, offset=offset)
+
+
+class ModuleSettingsUpdate(BaseModel):
+    enabled: bool
+
+
+@router.get("/api/v1/settings/modules")
+def get_modules():
+    return {"items": list_modules(_database)}
+
+
+@router.put("/api/v1/settings/modules/{module_id}")
+def update_module(module_id: str, body: ModuleSettingsUpdate):
+    try:
+        return save_module_enabled(_database, module_id, body.enabled)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="模块不存在") from None
+
 
 @router.get("/api/v1/settings/world-clocks")
 def get_world_clocks_settings_api():
@@ -101,6 +135,14 @@ def list_scheduled_task_jobs(
         raise HTTPException(status_code=400, detail="source 须为 internal 或 carrier")
     data = tracking_jobs_repo.list_jobs(source=src, limit=limit, offset=offset)
     return TrackingSyncJobListResponse(**data)
+
+@router.get("/api/v1/scheduled-tasks/jobs/{job_id}/errors")
+def scheduled_job_errors(job_id: str):
+    result = tracking_jobs_repo.job_errors(job_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="该执行记录已不存在，请刷新列表")
+    return result
+
 
 @router.post("/api/v1/scheduled-tasks/run-internal-sync", response_model=ScheduledSyncRunResult)
 def run_scheduled_tasks_internal_sync():
@@ -224,7 +266,7 @@ def run_scheduled_tasks_dps_shipment_sync_all(
     response_model=ShipmentDpsRouteStatusSyncResult,
 )
 def run_scheduled_tasks_dps_route_status_sync():
-    """批处理：更新全部明细状态（有 waybillId 的运单）。"""
+    """批处理：更新有 waybillId 的未签收运单明细状态。"""
     from ..services.shipment_dps_route_status_sync import sync_route_status_by_waybill_ids
 
     try:

@@ -482,6 +482,8 @@ def matches_scope(
     rt = (reminder_type or "").strip()
     sc = (scope or SCOPE_TODO).strip().lower()
     method = (settlement_method or "").strip().upper()
+    if sc == "monthly":
+        return method == SETTLEMENT_MONTHLY
     if sc == SCOPE_ALL_UNPAID:
         return True
     if sc == REMINDER_MISSING_RULE:

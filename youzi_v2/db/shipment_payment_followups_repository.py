@@ -28,6 +28,15 @@ from ..services.payment_reminder_rules import (
 )
 
 
+def _in_scope(item: dict[str, Any], scope: str) -> bool:
+    key = (scope or "todo").strip().lower()
+    if key == "followup_due":
+        return item["followupDue"]
+    if key == "todo" and (item["nextFollowupDate"] or item["promisedPaymentDate"]):
+        return item["followupDue"] and item.get("settlementMethod") != SETTLEMENT_MONTHLY
+    return matches_scope(item.get("reminderType") or "", key, item.get("settlementMethod"))
+
+
 def _receivable_sort_key(item: dict[str, Any]) -> tuple[Any, ...]:
     amount = item.get("receivableCny")
     if amount is None:
@@ -45,6 +54,8 @@ def _followup_row_to_api(row: sqlite3.Row) -> dict[str, Any]:
         "reminderType": row["reminder_type"] or "",
         "dueDate": row["due_date"] or "",
         "followupTime": row["followup_time"],
+        "nextFollowupDate": row["next_followup_date"],
+        "promisedPaymentDate": row["promised_payment_date"],
         "note": row["note"] or "",
         "createdBy": row["created_by"] or "",
         "createdTime": row["created_time"],
@@ -116,7 +127,14 @@ class ShipmentPaymentFollowupsRepository:
             (row["container_no"] or "").strip() if "container_no" in row.keys() else ""
         )
 
+        day = (today or date.today()).isoformat()
+        next_date = data.get("next_followup_date")
+        promise = data.get("promised_payment_date")
         return {
+            "nextFollowupDate": next_date,
+            "promisedPaymentDate": promise,
+            "followupDue": any(d and d <= day for d in (next_date, promise)),
+            "promiseOverdue": bool(promise and promise < day),
             "shipmentId": row["id"],
             "shipmentNo": row["shipment_no"],
             "customer": row["customer"] or "",
@@ -179,11 +197,15 @@ class ShipmentPaymentFollowupsRepository:
         *,
         scope: str = "todo",
         customer: str | None = None,
+        customer_missing: bool = False,
         settlement_method: str | None = None,
         reminder_type: str | None = None,
         followup_status: str | None = None,
         search: str | None = None,
+        entry_from: date | None = None,
+        entry_to: date | None = None,
         fcl_only: bool | None = None,
+        channel_code: str | None = None,
         channel_category: str | None = None,
         today: date | None = None,
     ) -> list[dict[str, Any]]:
@@ -196,8 +218,17 @@ class ShipmentPaymentFollowupsRepository:
             f"TRIM(COALESCE(s.status_code, '')) NOT IN ({preport_placeholders})",
         ]
         params: list[Any] = list(preport)
+        entry_day = "COALESCE(date(s.warehouse_entry_time), date(s.route_warehouse_in_time))"
+        if entry_from:
+            conditions.append(f"{entry_day} >= ?")
+            params.append(entry_from.isoformat())
+        if entry_to:
+            conditions.append(f"{entry_day} <= ?")
+            params.append(entry_to.isoformat())
 
-        if customer and customer.strip():
+        if customer_missing:
+            conditions.append("TRIM(COALESCE(s.customer, '')) = ''")
+        elif customer and customer.strip():
             conditions.append("TRIM(s.customer) = ?")
             params.append(customer.strip())
 
@@ -217,6 +248,10 @@ class ShipmentPaymentFollowupsRepository:
                 "(s.shipment_no LIKE ? OR s.customer_no LIKE ? OR s.ref_shipment_no LIKE ? OR s.customer_shipment_id LIKE ?)"
             )
             params.extend([q, q, q, q])
+
+        if channel_code and channel_code.strip():
+            conditions.append("TRIM(s.channel_code) = ?")
+            params.append(channel_code.strip())
 
         if channel_category and channel_category.strip():
             conditions.append("TRIM(cc.category) = ?")
@@ -247,22 +282,18 @@ class ShipmentPaymentFollowupsRepository:
                 cu.settlement_day,
                 COALESCE(fu.followup_count, 0) AS followup_count,
                 fu.last_followup_time,
-                (
-                    SELECT f2.note FROM {FOLLOWUPS_TABLE} f2
-                    WHERE f2.shipment_id = s.id
-                    ORDER BY datetime(f2.followup_time) DESC, f2.created_time DESC
-                    LIMIT 1
-                ) AS last_followup_note
+                fu.note AS last_followup_note,
+                fu.next_followup_date, fu.promised_payment_date
             FROM {SHIPMENTS_TABLE} s
             LEFT JOIN channel_codes cc ON s.channel_code = cc.code
             LEFT JOIN {CUSTOMERS_TABLE} cu ON TRIM(s.customer) = cu.customer_name
             LEFT JOIN (
                 SELECT shipment_id,
-                       COUNT(*) AS followup_count,
-                       MAX(followup_time) AS last_followup_time
+                       COUNT(*) OVER (PARTITION BY shipment_id) AS followup_count,
+                       followup_time AS last_followup_time, note, next_followup_date, promised_payment_date,
+                       ROW_NUMBER() OVER (PARTITION BY shipment_id ORDER BY followup_time DESC, rowid DESC) AS seq
                 FROM {FOLLOWUPS_TABLE}
-                GROUP BY shipment_id
-            ) fu ON fu.shipment_id = s.id
+            ) fu ON fu.shipment_id = s.id AND fu.seq = 1
             {where}
             ORDER BY s.updated_time DESC, s.shipment_no
         """
@@ -273,18 +304,14 @@ class ShipmentPaymentFollowupsRepository:
         items: list[dict[str, Any]] = []
         for row in rows:
             item = self._build_reminder_item(row, today=today)
-            if not matches_scope(
-                item.get("reminderType") or "",
-                scope,
-                item.get("settlementMethod"),
-            ):
+            if not _in_scope(item, scope):
                 continue
             if reminder_type and reminder_type.strip():
                 if (item.get("reminderType") or "") != reminder_type.strip():
                     continue
             items.append(item)
 
-        items.sort(key=reminder_sort_key)
+        items.sort(key=lambda row: (not row["promiseOverdue"], not row["followupDue"], reminder_sort_key(row)))
         return items
 
     def list_reminders(
@@ -292,28 +319,36 @@ class ShipmentPaymentFollowupsRepository:
         *,
         scope: str = "todo",
         customer: str | None = None,
+        customer_missing: bool = False,
         settlement_method: str | None = None,
         reminder_type: str | None = None,
         followup_status: str | None = None,
         search: str | None = None,
+        entry_from: date | None = None,
+        entry_to: date | None = None,
         fcl_only: bool | None = None,
         min_receivable: float | None = None,
         receivable_pending: bool = False,
         sort_by: str | None = None,
+        channel_code: str | None = None,
         channel_category: str | None = None,
+        include_groups: bool = False,
         limit: int = 50,
         offset: int = 0,
     ) -> dict[str, Any]:
         limit = max(1, min(limit, 10_000))
         offset = max(0, offset)
         items = self._collect_reminder_items(
-            scope=scope,
+            scope="all_unpaid",
             customer=customer,
+            customer_missing=customer_missing,
             settlement_method=settlement_method,
             reminder_type=reminder_type,
             followup_status=followup_status,
             search=search,
+            entry_from=entry_from, entry_to=entry_to,
             fcl_only=fcl_only,
+            channel_code=channel_code,
             channel_category=channel_category,
         )
         if min_receivable is not None:
@@ -330,12 +365,18 @@ class ShipmentPaymentFollowupsRepository:
                 for item in items
                 if item.get("receivableCny") is None or float(item["receivableCny"]) <= 0
             ]
+
+        counts = {key: sum(_in_scope(row, key) for row in items)
+                  for key in ("todo", "followup_due", "overdue", "monthly", "all_unpaid")}
+        items = [row for row in items if _in_scope(row, scope)]
         if (sort_by or "").strip() == "receivable":
             items.sort(key=_receivable_sort_key)
         total = len(items)
         page = items[offset : offset + limit]
         return {
             "items": page,
+            "scopeCounts": counts,
+            "ranking": self._rank_items(items, 100, include_groups=include_groups),
             "total": total,
             "limit": limit,
             "offset": offset,
@@ -349,9 +390,12 @@ class ShipmentPaymentFollowupsRepository:
         reminder_type: str | None = None,
         followup_status: str | None = None,
         search: str | None = None,
+        entry_from: date | None = None,
+        entry_to: date | None = None,
         fcl_only: bool | None = None,
         min_receivable: float | None = None,
         receivable_pending: bool = False,
+        channel_code: str | None = None,
         channel_category: str | None = None,
         limit: int = 10,
     ) -> dict[str, Any]:
@@ -362,13 +406,10 @@ class ShipmentPaymentFollowupsRepository:
             reminder_type=reminder_type,
             followup_status=followup_status,
             search=search,
+            entry_from=entry_from, entry_to=entry_to,
             fcl_only=fcl_only,
+            channel_code=channel_code,
             channel_category=channel_category,
-        )
-        pending_count = sum(
-            1
-            for item in items
-            if item.get("receivableCny") is None or float(item["receivableCny"]) <= 0
         )
         if min_receivable is not None:
             threshold = float(min_receivable)
@@ -384,13 +425,19 @@ class ShipmentPaymentFollowupsRepository:
                 for item in items
                 if item.get("receivableCny") is None or float(item["receivableCny"]) <= 0
             ]
+        return self._rank_items(items, limit)
+
+    @staticmethod
+    def _rank_items(items: list[dict[str, Any]], limit: int, *, include_groups: bool = False) -> dict[str, Any]:
+        pending_count = sum(
+            1
+            for item in items
+            if item.get("receivableCny") is None or float(item["receivableCny"]) <= 0
+        )
         buckets: dict[str, dict[str, Any]] = {}
         for item in items:
             raw = item.get("receivableCny")
-            if raw is None or float(raw) <= 0:
-                continue
-            amount = float(raw)
-            name = (item.get("customer") or "").strip() or "未填客户"
+            name = (item.get("customer") or "").strip(" ")
             bucket = buckets.get(name)
             if bucket is None:
                 bucket = {
@@ -399,8 +446,24 @@ class ShipmentPaymentFollowupsRepository:
                     "overdue": 0.0,
                     "open": 0.0,
                     "count": 0,
+                    "shipmentCount": 0,
+                    "pendingCount": 0,
+                    "maxOverdueDays": 0,
+                    "dueCount": 0,
+                    "brokenCount": 0,
+                    "lastFollowupTime": "",
                 }
                 buckets[name] = bucket
+            bucket["shipmentCount"] += 1
+            bucket["dueCount"] += int(item["followupDue"])
+            bucket["brokenCount"] += int(item["promiseOverdue"])
+            bucket["lastFollowupTime"] = max(bucket["lastFollowupTime"], item.get("lastFollowupTime") or "")
+            if item.get("reminderType") == "overdue":
+                bucket["maxOverdueDays"] = max(bucket["maxOverdueDays"], item.get("overdueDays") or 0)
+            if raw is None or float(raw) <= 0:
+                bucket["pendingCount"] += 1
+                continue
+            amount = float(raw)
             bucket["total"] += amount
             bucket["count"] += 1
             if (item.get("reminderType") or "") == "overdue":
@@ -412,27 +475,28 @@ class ShipmentPaymentFollowupsRepository:
             row["total"] = round(row["total"], 2)
             row["overdue"] = round(row["overdue"], 2)
             row["open"] = round(row["open"], 2)
-        top = ranked[: max(1, min(limit, 100))]
+        top = [row for row in ranked if row["count"]][: max(1, min(limit, 100))]
         total_receivable = round(sum(row["total"] for row in ranked), 2)
         return {
-            "items": top,
+            "items": [{**row, "customer": row["customer"] or "未填客户",
+                       "customerMissing": not row["customer"]} for row in top],
+            **({"groups": ranked} if include_groups else {}),
             "pendingCount": pending_count,
             "totalReceivable": total_receivable,
+            "overdueReceivable": round(sum(row["overdue"] for row in ranked), 2),
         }
 
-    def reminder_summary(self, *, fcl_only: bool | None = False) -> dict[str, Any]:
+    def reminder_summary(self, *, fcl_only: bool | None = False,
+                         entry_from: date | None = None, entry_to: date | None = None) -> dict[str, Any]:
         """侧栏/标题用：待催与全部未付款数量。默认排除整柜（与列表默认一致）。
         待催 / 逾期统计均排除月结（日常按票催款不关注月结对账）。
         """
-        unpaid = self._collect_reminder_items(scope="all_unpaid", fcl_only=fcl_only)
+        unpaid = self._collect_reminder_items(scope="all_unpaid", fcl_only=fcl_only,
+                                              entry_from=entry_from, entry_to=entry_to)
         todo_count = sum(
             1
             for item in unpaid
-            if matches_scope(
-                item.get("reminderType") or "",
-                "todo",
-                item.get("settlementMethod"),
-            )
+            if _in_scope(item, "todo")
         )
         overdue_count = sum(
             1
@@ -453,7 +517,7 @@ class ShipmentPaymentFollowupsRepository:
                 f"""
                 SELECT * FROM {FOLLOWUPS_TABLE}
                 WHERE shipment_id = ?
-                ORDER BY datetime(followup_time) DESC, created_time DESC
+                ORDER BY followup_time DESC, rowid DESC
                 """,
                 (sid,),
             ).fetchall()
@@ -465,6 +529,8 @@ class ShipmentPaymentFollowupsRepository:
         *,
         note: str = "",
         created_by: str = "",
+        next_followup_date: date | None = None,
+        promised_payment_date: date | None = None,
     ) -> dict[str, Any]:
         sid = shipment_id.strip()
         with self._database.lock:
@@ -488,8 +554,8 @@ class ShipmentPaymentFollowupsRepository:
                 INSERT INTO {FOLLOWUPS_TABLE} (
                     id, shipment_id, shipment_no, customer, settlement_method,
                     reminder_type, due_date, followup_time, note, created_by,
-                    created_time, updated_time
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    created_time, updated_time, next_followup_date, promised_payment_date
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     fid,
@@ -504,6 +570,8 @@ class ShipmentPaymentFollowupsRepository:
                     (created_by or "").strip(),
                     now,
                     now,
+                    next_followup_date.isoformat() if next_followup_date else None,
+                    promised_payment_date.isoformat() if promised_payment_date else None,
                 ),
             )
             self._conn.commit()
@@ -570,6 +638,8 @@ class ShipmentPaymentFollowupsRepository:
         *,
         note: str = "",
         created_by: str = "",
+        next_followup_date: date | None = None,
+        promised_payment_date: date | None = None,
     ) -> dict[str, Any]:
         created = 0
         failed = 0
@@ -580,7 +650,9 @@ class ShipmentPaymentFollowupsRepository:
                 failed += 1
                 continue
             try:
-                self.create_followup(clean, note=note, created_by=created_by)
+                self.create_followup(clean, note=note, created_by=created_by,
+                                     next_followup_date=next_followup_date,
+                                     promised_payment_date=promised_payment_date)
                 created += 1
             except KeyError:
                 failed += 1

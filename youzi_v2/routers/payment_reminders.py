@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, date
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query
@@ -20,10 +20,14 @@ _EXPORT_MAX = 10_000
 
 @router.get("/api/v1/shipments/payment-reminders/summary")
 def payment_reminder_summary(
+    entry_from: date | None = Query(None, alias="entryFrom"),
+    entry_to: date | None = Query(None, alias="entryTo"),
     fcl_only: bool | None = Query(False, alias="fclOnly"),
 ):
     """待催 / 全部未付款数量（侧栏角标与页面标题统计）。默认排除整柜。"""
-    return shipment_payment_followups_repo.reminder_summary(fcl_only=fcl_only)
+    return shipment_payment_followups_repo.reminder_summary(
+        fcl_only=fcl_only, entry_from=entry_from, entry_to=entry_to
+    )
 
 
 @router.get("/api/v1/shipments/payment-reminders/customer-ranking")
@@ -33,9 +37,13 @@ def payment_reminder_customer_ranking(
     reminder_type: str | None = Query(None, alias="reminderType"),
     followup_status: str | None = Query(None, alias="followupStatus"),
     search: str | None = None,
+    entry_from: date | None = Query(None, alias="entryFrom"),
+    entry_to: date | None = Query(None, alias="entryTo"),
+    include_fcl: bool = Query(False, alias="includeFcl"),
     fcl_only: bool | None = Query(False, alias="fclOnly"),
     min_receivable: float | None = Query(None, alias="minReceivable"),
     receivable_pending: bool = Query(False, alias="receivablePending"),
+    channel_code: str | None = Query(None, alias="channelCode"),
     channel_category: str | None = Query(None, alias="channelCategory"),
     limit: int = Query(10, ge=1, le=100),
 ):
@@ -46,9 +54,11 @@ def payment_reminder_customer_ranking(
         reminder_type=reminder_type,
         followup_status=followup_status,
         search=search,
-        fcl_only=fcl_only,
+        entry_from=entry_from, entry_to=entry_to,
+        fcl_only=None if include_fcl else fcl_only,
         min_receivable=min_receivable,
         receivable_pending=receivable_pending,
+        channel_code=channel_code,
         channel_category=channel_category,
         limit=limit,
     )
@@ -58,14 +68,19 @@ def payment_reminder_customer_ranking(
 def export_payment_reminders_excel(
     scope: str = Query("todo"),
     customer: str | None = None,
+    customer_missing: bool = Query(False, alias="customerMissing"),
     settlement_method: str | None = Query(None, alias="settlementMethod"),
     reminder_type: str | None = Query(None, alias="reminderType"),
     followup_status: str | None = Query(None, alias="followupStatus"),
     search: str | None = None,
+    entry_from: date | None = Query(None, alias="entryFrom"),
+    entry_to: date | None = Query(None, alias="entryTo"),
+    include_fcl: bool = Query(False, alias="includeFcl"),
     fcl_only: bool | None = Query(False, alias="fclOnly"),
     min_receivable: float | None = Query(None, alias="minReceivable"),
     receivable_pending: bool = Query(False, alias="receivablePending"),
     sort_by: str | None = Query(None, alias="sortBy"),
+    channel_code: str | None = Query(None, alias="channelCode"),
     channel_category: str | None = Query(None, alias="channelCategory"),
     limit: int = Query(_EXPORT_MAX, le=_EXPORT_MAX),
     offset: int = 0,
@@ -74,14 +89,17 @@ def export_payment_reminders_excel(
     result = shipment_payment_followups_repo.list_reminders(
         scope=scope,
         customer=customer,
+        customer_missing=customer_missing,
         settlement_method=settlement_method,
         reminder_type=reminder_type,
         followup_status=followup_status,
         search=search,
-        fcl_only=fcl_only,
+        entry_from=entry_from, entry_to=entry_to,
+        fcl_only=None if include_fcl else fcl_only,
         min_receivable=min_receivable,
         receivable_pending=receivable_pending,
         sort_by=sort_by,
+        channel_code=channel_code,
         channel_category=channel_category,
         limit=limit,
         offset=offset,
@@ -105,31 +123,41 @@ def export_payment_reminders_excel(
 
 @router.get("/api/v1/shipments/payment-reminders")
 def list_payment_reminders(
+    include_groups: bool = Query(False, alias="includeGroups"),
     scope: str = Query("todo"),
     customer: str | None = None,
+    customer_missing: bool = Query(False, alias="customerMissing"),
     settlement_method: str | None = Query(None, alias="settlementMethod"),
     reminder_type: str | None = Query(None, alias="reminderType"),
     followup_status: str | None = Query(None, alias="followupStatus"),
     search: str | None = None,
+    entry_from: date | None = Query(None, alias="entryFrom"),
+    entry_to: date | None = Query(None, alias="entryTo"),
+    include_fcl: bool = Query(False, alias="includeFcl"),
     fcl_only: bool | None = Query(False, alias="fclOnly"),
     min_receivable: float | None = Query(None, alias="minReceivable"),
     receivable_pending: bool = Query(False, alias="receivablePending"),
     sort_by: str | None = Query(None, alias="sortBy"),
+    channel_code: str | None = Query(None, alias="channelCode"),
     channel_category: str | None = Query(None, alias="channelCategory"),
     limit: int = 50,
     offset: int = 0,
 ):
     return shipment_payment_followups_repo.list_reminders(
+        include_groups=include_groups,
         scope=scope,
         customer=customer,
+        customer_missing=customer_missing,
         settlement_method=settlement_method,
         reminder_type=reminder_type,
         followup_status=followup_status,
         search=search,
-        fcl_only=fcl_only,
+        entry_from=entry_from, entry_to=entry_to,
+        fcl_only=None if include_fcl else fcl_only,
         min_receivable=min_receivable,
         receivable_pending=receivable_pending,
         sort_by=sort_by,
+        channel_code=channel_code,
         channel_category=channel_category,
         limit=limit,
         offset=offset,
@@ -167,6 +195,8 @@ def create_payment_reminder_followup(shipment_id: str, body: PaymentReminderFoll
         return shipment_payment_followups_repo.create_followup(
             shipment_id,
             note=body.note,
+            next_followup_date=body.next_followup_date,
+            promised_payment_date=body.promised_payment_date,
         )
     except KeyError:
         raise HTTPException(status_code=404, detail="运单不存在") from None
@@ -180,5 +210,8 @@ def batch_create_payment_reminder_followups(body: PaymentReminderFollowupBatchIn
     ids = [i.strip() for i in body.shipment_ids if i and i.strip()]
     if not ids:
         raise HTTPException(status_code=400, detail="shipmentIds 不能为空")
-    result = shipment_payment_followups_repo.batch_create_followups(ids, note=body.note)
+    result = shipment_payment_followups_repo.batch_create_followups(
+        ids, note=body.note, next_followup_date=body.next_followup_date,
+        promised_payment_date=body.promised_payment_date,
+    )
     return PaymentReminderFollowupBatchResult(**result)

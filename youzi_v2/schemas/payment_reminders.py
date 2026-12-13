@@ -1,3 +1,5 @@
+from datetime import date
+
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from ..services.payment_reminder_rules import SETTLEMENT_METHODS
@@ -7,6 +9,8 @@ class PaymentReminderFollowupIn(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     note: str = ""
+    next_followup_date: date | None = Field(None, alias="nextFollowupDate")
+    promised_payment_date: date | None = Field(None, alias="promisedPaymentDate")
 
 
 class PaymentCollectionTermIn(BaseModel):
@@ -32,7 +36,7 @@ class PaymentCollectionTermIn(BaseModel):
     )
 
 
-class PaymentReminderFollowupBatchIn(BaseModel):
+class PaymentReminderFollowupBatchIn(PaymentReminderFollowupIn):
     model_config = ConfigDict(populate_by_name=True)
 
     shipment_ids: list[str] = Field(

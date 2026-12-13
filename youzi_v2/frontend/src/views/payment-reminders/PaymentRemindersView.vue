@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useWorkspaceRefresh } from '@/composables/useWorkspaceRefresh'
 import {
   NButton,
   NCheckbox,
@@ -9,6 +10,7 @@ import {
   NInput,
   NInputNumber,
   NPagination,
+  NPopover,
   NRadioButton,
   NRadioGroup,
   NSelect,
@@ -19,20 +21,20 @@ import {
   useMessage,
   type DataTableColumns,
 } from 'naive-ui'
+import { buildChannelSelectOptions } from '@/utils/channelFilterOptions'
 import { Copy } from 'lucide-vue-next'
 import { computed, defineComponent, h, onMounted, ref, watch } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { useRouter } from 'vue-router'
 import ShipmentTrackingDrawer from '@/components/shipments/ShipmentTrackingDrawer.vue'
 import {
   batchCreatePaymentReminderFollowups,
   createPaymentReminderFollowup,
   exportPaymentRemindersExcel,
-  getPaymentReminderCustomerRanking,
-  getPaymentReminderSummary,
   listPaymentReminderFollowups,
   listPaymentReminders,
   setPaymentCollectionTerm,
-  type PaymentReminderCustomerRank,
+  type FollowupPlan,
+  type PaymentCustomerGroup,
   type PaymentReminderFollowup,
   type PaymentReminderItem,
   type PaymentReminderScope,
@@ -50,18 +52,19 @@ import { ICON_STROKE } from '@/constants/icons'
 import { resolveShipmentListStatusDisplay } from '@/constants/shipmentRouteStatus'
 import { SHIPMENT_STATUS_LABEL_ZH, shipmentListPathForStatus } from '@/constants/shipmentWorkspace'
 import { usePendingPaymentReminderCount } from '@/composables/usePendingPaymentReminderCount'
-import { shipmentPaymentStatusLabel } from '@/utils/formatGroupAlertMessage'
 import { formatAbsoluteDateTime, formatRelativeTime } from '@/utils/formatDateTime'
 import { hasEffectiveInternalTracking } from '@/utils/internalTracking'
 import type { Shipment } from '@/types/shipment'
 
 const message = useMessage()
 const dialog = useDialog()
-const route = useRoute()
 const router = useRouter()
+const route = router.currentRoute.value
 const { refreshPendingPaymentReminderCount } = usePendingPaymentReminderCount()
 
 const SCOPE_VALUES: PaymentReminderScope[] = [
+  'followup_due',
+  'monthly',
   'todo',
   'all_unpaid',
   'upcoming_7_days',
@@ -89,27 +92,53 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = ref(50)
 const checkedRowKeys = ref<string[]>([])
-const todoCount = ref(0)
-const allUnpaidCount = ref(0)
-const overdueCount = ref(0)
-const customerRanks = ref<PaymentReminderCustomerRank[]>([])
+const scopeCounts = ref<Record<string, number>>({})
+const overdueTotal = ref(0)
+const scopeTabs = [
+  { key: 'todo', label: '待催' }, { key: 'followup_due', label: '跟进到期' }, { key: 'overdue', label: '已逾期' },
+  { key: 'monthly', label: '月结' }, { key: 'all_unpaid', label: '全部未付' },
+]
+const byCustomer = ref(false)
+const groups = ref<PaymentCustomerGroup[]>([])
+const groupPage = ref(1)
+const detailCustomer = ref<string | null>(null)
+const groupSize = 30
+const groupRows = computed(() => groups.value.slice((groupPage.value - 1) * groupSize, groupPage.value * groupSize))
 const receivablePendingCount = ref(0)
-const rankExpanded = ref(false)
-const rankShowAll = ref(false)
-const rankTotal = ref(0)
+const rankTotal = ref<number | null>(null)
+
 
 const scope = ref<PaymentReminderScope>('todo')
 const filterCustomer = ref<string | null>(null)
+const filterChannel = ref<string | null>(null)
+const channelOptions = ref<ReturnType<typeof buildChannelSelectOptions>>([])
 const filterChannelCategory = ref<string | null>(null)
 const filterSettlementMethod = ref<string | null>(null)
 const filterReminderType = ref<string | null>(null)
 const filterFollowupStatus = ref<'unfollowed' | 'followed' | null>(null)
-/** 与运单列表一致：未勾选=排除整柜；勾选=仅整柜 */
-const filterFclOnly = ref(false)
+const entryFrom = ref<string | null>(null)
+const entryTo = ref<string | null>(null)
+const entryQuery = computed(() => ({
+  entryFrom: entryFrom.value || undefined,
+  entryTo: entryTo.value || undefined,
+}))
+const loadType = ref('lcl')
+const loadOptions = [
+  { label: '全部装载', value: 'all' }, { label: '拼箱', value: 'lcl' }, { label: '整柜', value: 'fcl' },
+]
+const extraFields = [
+  { key: 'customerNo', label: '客户单号' }, { key: 'refShipmentNo', label: '关联单号' },
+  { key: 'channelCode', label: '渠道' }, { key: 'statusCode', label: '运单状态' },
+  { key: 'baseDate', label: '关键日期' },
+]
+const shown = ref(localStorage.getItem('payment.extraColumns')?.split(',').filter(Boolean) ?? ['channelCode'])
+watch(shown, value => localStorage.setItem('payment.extraColumns', value.join(',')))
 const filterLargeAmount = ref(false)
 const filterReceivablePending = ref(false)
 const sortByReceivable = ref(false)
-const search = ref('')
+const moreCount = computed(() => [filterChannelCategory.value, filterReminderType.value,
+  filterLargeAmount.value, filterReceivablePending.value].filter(Boolean).length)
+const search = ref(typeof route.query.shipmentNo === 'string' ? route.query.shipmentNo : '')
 const LARGE_RECEIVABLE = 10000
 
 const customerOptions = ref<{ label: string; value: string }[]>([])
@@ -182,13 +211,17 @@ function clearSelection() {
 function reminderQuery(extra?: { limit?: number; offset?: number }) {
   return {
     scope: scope.value,
-    customer: filterCustomer.value || undefined,
+    customer: (detailCustomer.value ?? filterCustomer.value) || undefined,
+    customerMissing: detailCustomer.value === '',
+    channelCode: filterChannel.value || undefined,
     channelCategory: filterChannelCategory.value || undefined,
     settlementMethod: filterSettlementMethod.value || undefined,
     reminderType: filterReminderType.value || undefined,
     followupStatus: filterFollowupStatus.value || undefined,
     search: search.value.trim() || undefined,
-    fclOnly: filterFclOnly.value,
+    ...entryQuery.value,
+    includeFcl: loadType.value === 'all',
+    fclOnly: loadType.value === 'fcl',
     minReceivable: filterLargeAmount.value ? LARGE_RECEIVABLE : undefined,
     receivablePending: filterReceivablePending.value || undefined,
     sortBy: sortByReceivable.value ? ('receivable' as const) : undefined,
@@ -196,76 +229,61 @@ function reminderQuery(extra?: { limit?: number; offset?: number }) {
   }
 }
 
-function rankingQuery() {
-  return {
-    ...reminderQuery(),
-    customer: undefined,
-  }
+function openCustomer(name: string) {
+  if (loading.value) return
+  detailCustomer.value = name
+  byCustomer.value = false
 }
 
-const visibleRanks = computed(() =>
-  rankShowAll.value ? customerRanks.value : customerRanks.value.slice(0, 10),
-)
-const rankMax = computed(() => customerRanks.value.reduce((max, row) => Math.max(max, row.total), 0))
-
-function rankWidth(amount: number) {
-  if (rankMax.value <= 0) return '0%'
-  return `${Math.max(4, (amount / rankMax.value) * 100)}%`
+function switchView(grouped: boolean) {
+  detailCustomer.value = null
+  byCustomer.value = grouped
 }
 
-function toggleRankPanel() {
-  rankExpanded.value = !rankExpanded.value
-  if (!rankExpanded.value) rankShowAll.value = false
-}
-
-function toggleRankCustomer(name: string) {
-  filterCustomer.value = filterCustomer.value === name ? null : name
-}
-
-async function loadRanking() {
-  try {
-    const res = await getPaymentReminderCustomerRanking({ ...rankingQuery(), limit: 100 })
-    customerRanks.value = res.items
-    receivablePendingCount.value = res.pendingCount
-    rankTotal.value = res.totalReceivable ?? 0
-  } catch {
-    customerRanks.value = []
-  }
-}
-
+let listRevision = 0
 async function load() {
+  const revision = ++listRevision
   loading.value = true
   try {
     const res = await listPaymentReminders(
-      reminderQuery({
-        limit: pageSize.value,
-        offset: (page.value - 1) * pageSize.value,
-      }),
+      {
+        ...reminderQuery({ limit: byCustomer.value ? 1 : pageSize.value, offset: (page.value - 1) * pageSize.value }),
+        includeGroups: byCustomer.value,
+      },
     )
-    items.value = res.items
+    if (revision !== listRevision) return
+    if (page.value > 1 && !res.items.length) {
+      page.value = Math.max(1, Math.ceil(res.total / pageSize.value))
+      return
+    }
+    scopeCounts.value = res.scopeCounts
+    receivablePendingCount.value = res.ranking.pendingCount
+    rankTotal.value = res.ranking.totalReceivable
+    overdueTotal.value = res.ranking.overdueReceivable
+    if (byCustomer.value) {
+      groups.value = res.ranking.groups ?? []
+      groupPage.value = Math.min(groupPage.value, Math.max(1, Math.ceil(groups.value.length / groupSize)))
+    }
+    items.value = byCustomer.value ? [] : res.items
     total.value = res.total
     syncSelectionWithItems()
   } catch (e) {
+    if (revision !== listRevision) return
+    groups.value = []
+    items.value = []
+    total.value = 0
+    scopeCounts.value = {}
+    rankTotal.value = null
+    overdueTotal.value = receivablePendingCount.value = 0
+    clearSelection()
     message.error(e instanceof Error ? e.message : '加载失败')
   } finally {
-    loading.value = false
-  }
-}
-
-async function loadSummary() {
-  try {
-    const summary = await getPaymentReminderSummary({ fclOnly: filterFclOnly.value })
-    todoCount.value = summary.todoCount ?? 0
-    allUnpaidCount.value = summary.allUnpaidCount ?? 0
-    overdueCount.value = summary.overdueCount ?? 0
-    await refreshPendingPaymentReminderCount()
-  } catch {
-    /* 保留上次统计 */
+    if (revision === listRevision) loading.value = false
   }
 }
 
 async function reloadAfterMutation() {
-  await Promise.all([load(), loadSummary()])
+  await Promise.all([load(), refreshPendingPaymentReminderCount()])
 }
 
 function downloadBlob(blob: Blob, filename: string) {
@@ -300,6 +318,7 @@ async function loadFilterOptions() {
   try {
     const opts = await getShipmentFilterOptions()
     customerOptions.value = (opts.customers || []).map((c) => ({ label: c, value: c }))
+    channelOptions.value = buildChannelSelectOptions(opts.channels, opts.channelCodes)
     channelCategoryOptions.value = (opts.channelCategories || []).map((c) => ({ label: c, value: c }))
   } catch {
     customerOptions.value = []
@@ -310,31 +329,63 @@ function onScopeTabChange(value: string) {
   scope.value = (value || 'todo') as PaymentReminderScope
 }
 
-function promptNote(title: string, onConfirm: (note: string) => Promise<void>) {
-  const noteRef = ref('')
+function promptNote(title: string, rows: PaymentReminderItem[], onConfirm: (note: string, plan: FollowupPlan) => Promise<void>) {
+  const note = ref('')
+  const commonDate = (key: keyof FollowupPlan) => {
+    const first = rows[0]?.[key]
+    return first && rows.every(row => row[key] === first) ? tsFromYmd(first) : null
+  }
+  const next = ref<number | null>(commonDate('nextFollowupDate'))
+  const promise = ref<number | null>(commonDate('promisedPaymentDate'))
+  const mixed = new Set(rows.map(row => row.nextFollowupDate)).size > 1 ||
+    new Set(rows.map(row => row.promisedPaymentDate)).size > 1
+  const picker = (label: string, field: typeof next) => h('div', { class: 'flex flex-col gap-1' }, [
+    h('span', { class: 'text-xs text-[var(--color-muted)]' }, label),
+    h(NDatePicker, {
+      type: 'date', clearable: true, size: 'small', placeholder: '选择日期', value: field.value,
+      onUpdateValue: (v: number | null) => { field.value = v },
+    }),
+  ])
+  let saving = false
   dialog.create({
     title,
-    content: () =>
+    content: () => h('div', { class: 'flex flex-col gap-3' }, [
       h(NInput, {
-        type: 'textarea',
-        placeholder: '催款备注（建议填写，如：已电话催款，客户说明本周五付款）',
-        autosize: { minRows: 3, maxRows: 6 },
-        value: noteRef.value,
-        onUpdateValue: (v: string) => {
-          noteRef.value = v
-        },
+        type: 'textarea', placeholder: '催款备注', autosize: { minRows: 2, maxRows: 5 },
+        value: note.value, onUpdateValue: (v: string) => { note.value = v },
       }),
-    positiveText: '确认',
-    negativeText: '取消',
+      mixed && h('span', { class: 'text-xs text-amber-600' }, '原计划不同，本次日期统一应用，留空会清除对应提醒。'),
+      h('div', { class: 'grid grid-cols-2 gap-2' }, [
+        picker('下次跟进', next), picker('承诺付款日', promise),
+      ]),
+      h('div', { class: 'flex gap-2' }, [1, 3, 7].map(days =>
+        h(NButton, { size: 'tiny', onClick: () => {
+          next.value = tsFromYmd(addDaysYmd(ymdFromTs(Date.now()), days))
+        } }, () => days === 1 ? '明天跟进' : days + ' 天后跟进'),
+      )),
+    ]),
+    positiveText: '确认', negativeText: '取消',
     onPositiveClick: async () => {
-      await onConfirm(noteRef.value.trim())
+      if (saving) return false
+      saving = true
+      try {
+        await onConfirm(note.value.trim(), {
+          nextFollowupDate: next.value == null ? null : ymdFromTs(next.value),
+          promisedPaymentDate: promise.value == null ? null : ymdFromTs(promise.value),
+        })
+      } catch (e) {
+        message.error(e instanceof Error ? e.message : '跟进失败')
+        return false
+      } finally {
+        saving = false
+      }
     },
   })
 }
 
 async function handleFollowup(row: PaymentReminderItem) {
-  promptNote(`已跟进 · ${row.shipmentNo}`, async (note) => {
-    await createPaymentReminderFollowup(row.shipmentId, note)
+  promptNote(`记录跟进 · ${row.shipmentNo}`, [row], async (note, plan) => {
+    await createPaymentReminderFollowup(row.shipmentId, note, plan)
     message.success('已记录跟进')
     await reloadAfterMutation()
   })
@@ -346,18 +397,16 @@ async function handleBatchFollowup() {
     message.warning('请先勾选运单')
     return
   }
-  promptNote(`批量已跟进（${rows.length} 条）`, async (note) => {
+  promptNote(`批量跟进（${rows.length} 票）`, rows, async (note, plan) => {
     batchSubmitting.value = true
     try {
       const res = await batchCreatePaymentReminderFollowups(
         rows.map((r) => r.shipmentId),
-        note,
+        note, plan,
       )
       message.success(`已跟进 ${res.created} 条${res.failed ? `，失败 ${res.failed} 条` : ''}`)
       clearSelection()
       await reloadAfterMutation()
-    } catch (e) {
-      message.error(e instanceof Error ? e.message : '批量跟进失败')
     } finally {
       batchSubmitting.value = false
     }
@@ -388,6 +437,25 @@ function handleMarkPaid(row: PaymentReminderItem) {
     negativeText: '取消',
     onPositiveClick: () => markPaid([row.shipmentId]),
   })
+}
+
+const entryPresets = [
+  { label: '今天', value: 'today' }, { label: '本月', value: 'month' },
+  { label: '上月', value: 'previous' }, { label: '三个月前及以前', value: 'older' },
+  { label: '不限日期', value: 'clear' },
+]
+function applyEntryPreset(key: string) {
+  const now = new Date()
+  const monthDay = (offset: number, day: number) =>
+    ymdFromTs(new Date(now.getFullYear(), now.getMonth() + offset, day).getTime())
+  const today = ymdFromTs(now.getTime())
+  const ranges: Record<string, [string | null, string | null]> = {
+    today: [today, today], month: [monthDay(0, 1), monthDay(1, 0)],
+    previous: [monthDay(-1, 1), monthDay(0, 0)], older: [null, monthDay(-2, 0)], clear: [null, null],
+  }
+  const [start, end] = ranges[key]
+  entryFrom.value = start
+  entryTo.value = end
 }
 
 function ymdFromTs(ts: number) {
@@ -540,7 +608,7 @@ function handleBatchMarkPaid() {
   }
   dialog.warning({
     title: '批量标记已付款',
-    content: `确认将选中的 ${rows.length} 条运单标记为已付款？`,
+    content: `${detailCustomer.value === null ? '' : (detailCustomer.value || '未填客户') + ' · '}确认将选中的 ${rows.length} 票标记为已付款？已知应收 ¥${formatReceivable(selectedReceivableTotal.value)}${selectedMissingReceivable.value ? '，另有 ' + selectedMissingReceivable.value + ' 票未记应收' : ''}`,
     positiveText: '确认',
     negativeText: '取消',
     onPositiveClick: () => markPaid(rows.map((r) => r.shipmentId)),
@@ -760,19 +828,6 @@ function renderSettlementBadge(row: PaymentReminderItem) {
   )
 }
 
-function renderPaymentStatusCell(row: PaymentReminderItem) {
-  const code = (row.paymentStatus || '').trim().toUpperCase()
-  const label = shipmentPaymentStatusLabel(row.paymentStatus)
-  if (!code) return '—'
-  const tone =
-    code === 'PAID'
-      ? 'shipment-status-badge--success'
-      : code === 'UNPAID'
-        ? 'shipment-status-badge--warning'
-        : 'shipment-status-badge--default'
-  return h('span', { class: ['shipment-status-badge', tone] }, label)
-}
-
 function reminderTagType(type: string): 'default' | 'info' | 'warning' | 'error' | 'success' {
   if (type === 'overdue') return 'error'
   if (type === 'today' || type === 'monthly') return 'warning'
@@ -928,7 +983,7 @@ const shipmentNoColWidth = computed(() => {
   return Math.min(280, Math.max(148, textW + 26))
 })
 
-const columns = computed<DataTableColumns<PaymentReminderItem>>(() => [
+const allColumns = computed<DataTableColumns<PaymentReminderItem>>(() => [
   { type: 'selection', fixed: 'left', width: 40 },
   {
     title: '运单号',
@@ -950,11 +1005,12 @@ const columns = computed<DataTableColumns<PaymentReminderItem>>(() => [
     ellipsis: { tooltip: true },
     render: (row) => (row.refShipmentNo || '').trim() || '—',
   },
-  { title: '客户', key: 'customer', width: 132, ellipsis: { tooltip: true }, render: (row) => renderCustomerCell(row) },
+  { title: '客户', key: 'customer', width: 104, ellipsis: { tooltip: true }, render: (row) => renderCustomerCell(row) },
   {
     title: '渠道',
     key: 'channelCode',
     width: 120,
+    ellipsis: { tooltip: true },
     render: (row) => row.channelNameZh || row.channelCode || '—',
   },
   {
@@ -967,28 +1023,25 @@ const columns = computed<DataTableColumns<PaymentReminderItem>>(() => [
   {
     title: '轨迹',
     key: 'latestTracking',
-    minWidth: 168,
+    minWidth: 140,
     ellipsis: { tooltip: false },
     render: (row) => renderTrackingCell(row),
   },
   {
-    title: '付款状态',
-    key: 'paymentStatus',
-    width: 88,
-    align: 'center',
-    render: (row) => renderPaymentStatusCell(row),
-  },
-  {
-    title: '应收',
+    title: () => h(NButton, {
+      text: true, size: 'small', type: sortByReceivable.value ? 'primary' : 'default',
+      title: '按应收从高到低排序，再次点击恢复默认',
+      onClick: () => { sortByReceivable.value = !sortByReceivable.value },
+    }, () => sortByReceivable.value ? '应收 ↓' : '应收 ↕'),
     key: 'receivableCny',
-    width: 112,
+    width: 100,
     align: 'right',
     render: (row) => renderReceivable(row.receivableCny),
   },
   {
     title: '结算方式',
     key: 'settlementMethod',
-    width: 116,
+    width: 96,
     render: (row) => renderSettlementBadge(row),
   },
   {
@@ -997,133 +1050,160 @@ const columns = computed<DataTableColumns<PaymentReminderItem>>(() => [
     width: 108,
     render: (row) => (row.baseDate ? row.baseDate.slice(0, 10) : '—'),
   },
-  { title: '应付款日', key: 'dueDate', width: 108, render: (row) => (row.dueDate ? row.dueDate.slice(0, 10) : '—') },
   {
-    title: '催款状态',
-    key: 'reminderDue',
-    width: 148,
-    render: (row) => renderReminderDueCell(row),
+    title: '收款期限', key: 'reminderDue', width: 142,
+    render: row => h('div', { class: 'flex flex-col gap-0.5' }, [
+      renderReminderDueCell(row),
+      row.promisedPaymentDate && h('span', {
+        class: row.promiseOverdue ? 'text-xs text-red-600 font-semibold' : 'text-xs text-amber-600',
+        title: row.promisedPaymentDate,
+      }, (row.promiseOverdue ? '承诺未付 ' : '承诺付款 ') + row.promisedPaymentDate.slice(5)),
+      row.dueDate && h('span', { class: 'text-xs text-[var(--color-muted)] tabular-nums' }, row.dueDate.slice(0, 10)),
+    ]),
   },
   {
-    title: '跟进状态',
-    key: 'followupStatus',
-    width: 108,
-    render: (row) => renderFollowUpStatusCell(row),
-  },
-  {
-    title: '操作',
-    key: 'actions',
-    width: 168,
-    fixed: 'right',
-    render: (row) =>
-      h(NSpace, { size: 4 }, () => [
-        h(
-          NButton,
-          {
-            size: 'tiny',
-            quaternary: (row.followupCount ?? 0) > 0,
-            type: (row.followupCount ?? 0) > 0 ? 'default' : 'warning',
-            onClick: () => handleFollowup(row),
-          },
-          () => ((row.followupCount ?? 0) > 0 ? '再跟进' : '已跟进'),
-        ),
-        h(
-          NButton,
-          { size: 'tiny', quaternary: true, onClick: () => handleMarkPaid(row) },
-          () => '已付款',
-        ),
+    title: '跟进', key: 'followupStatus', width: 148, fixed: 'right',
+    render: row => h('div', { class: 'flex items-center gap-2' }, [
+      h('div', { class: 'flex flex-col gap-0.5' }, [
+        row.followupCount > 0 ? renderFollowUpStatusCell(row) : null,
+        row.nextFollowupDate && h('span', { class: 'text-xs', title: row.nextFollowupDate },
+          '跟进 ' + row.nextFollowupDate.slice(5)),
       ]),
+      h(NButton, { size: 'tiny', type: row.followupCount ? 'default' : 'warning',
+        quaternary: !!row.followupCount, onClick: () => handleFollowup(row) },
+      () => row.followupCount ? '再跟进' : '记录跟进'),
+    ]),
+  },
+  {
+    title: '操作', key: 'actions', width: 84, fixed: 'right',
+    render: row => h(NButton, { size: 'tiny', secondary: true, type: 'primary',
+      onClick: () => handleMarkPaid(row) }, () => '确认收款'),
   },
 ])
 
-watch(
-  [scope, filterCustomer, filterChannelCategory, filterSettlementMethod, filterReminderType, filterFollowupStatus, filterFclOnly, filterLargeAmount, filterReceivablePending, sortByReceivable],
-  () => {
-    page.value = 1
-    clearSelection()
-    void load()
-    void loadSummary()
-    void loadRanking()
+const columns = computed(() => allColumns.value.filter(col =>
+  !('key' in col) || !extraFields.some(f => f.key === col.key && !shown.value.includes(f.key)),
+))
+const tableWidth = computed(() => columns.value.reduce((sum, col) => sum + Number(col.width ?? 140), 0))
+
+const groupColumns: DataTableColumns<PaymentCustomerGroup> = [
+  {
+    title: '客户', key: 'customer', minWidth: 155, ellipsis: { tooltip: true },
+    render: row => h('button', {
+      type: 'button', class: 'cursor-pointer font-semibold text-[var(--color-accent-text)] hover:underline',
+      onClick: () => openCustomer(row.customer),
+    }, row.customer || '未填客户'),
   },
-)
+  { title: '未付票数', key: 'shipmentCount', width: 88, align: 'right' },
+  { title: '应收合计', key: 'total', width: 126, align: 'right',
+    render: row => h('div', { class: 'flex flex-col gap-1' }, [
+      renderReceivable(row.total || null),
+      row.total > 0 && h('div', {
+        class: 'flex h-1 overflow-hidden rounded-full bg-sky-400',
+        title: '占应收 ' + (100 * row.total / (rankTotal.value || 1)).toFixed(1) + '% · 红色为逾期',
+        style: { width: 100 * row.total / (rankTotal.value || 1) + '%', minWidth: '2px', marginLeft: 'auto' },
+      }, [h('span', { class: 'bg-red-500', style: { width: 100 * row.overdue / row.total + '%' } })]),
+    ]) },
+  { title: '逾期金额', key: 'overdue', width: 126, align: 'right',
+    render: row => row.overdue ? h('strong', { class: 'text-red-600' }, formatReceivable(row.overdue)) : '—' },
+  { title: '最长逾期', key: 'maxOverdueDays', width: 94, align: 'right',
+    render: row => row.maxOverdueDays ? row.maxOverdueDays + ' 天' : '—' },
+  { title: '待更新', key: 'pendingCount', width: 90, align: 'center',
+    render: row => row.pendingCount ? h(NTag, { size: 'small', type: 'warning', bordered: false }, () => row.pendingCount + ' 票') : '—' },
+  { title: '最近跟进', key: 'lastFollowupTime', width: 118,
+    render: row => h('div', { class: 'flex flex-col' }, [
+      row.lastFollowupTime ? h('time', { title: row.lastFollowupTime }, row.lastFollowupTime.slice(0, 10)) : '未跟进',
+      row.dueCount > 0 && h('span', { class: 'text-xs text-amber-600' }, '到期 ' + row.dueCount + ' 票'),
+      row.brokenCount > 0 && h('span', { class: 'text-xs text-red-600' }, '承诺未付 ' + row.brokenCount + ' 票'),
+    ]) },
+  { title: '操作', key: 'detail', width: 92, fixed: 'right',
+    render: row => h(NButton, { size: 'tiny', secondary: true, type: 'primary',
+      onClick: () => openCustomer(row.customer) }, () => '查看明细') },
+]
 
-watch([page, pageSize], () => void load())
+function resetFilters() {
+  detailCustomer.value = null
+  groupPage.value = 1
+  search.value = ''
+  filterCustomer.value = filterChannel.value = filterChannelCategory.value = filterSettlementMethod.value = null
+  filterReminderType.value = filterFollowupStatus.value = null
+  entryFrom.value = entryTo.value = null
+  filterLargeAmount.value = filterReceivablePending.value = sortByReceivable.value = false
+  loadType.value = 'lcl'
+  scope.value = 'todo'
+}
 
-let searchTimer: ReturnType<typeof setTimeout> | null = null
-watch(search, () => {
-  page.value = 1
-  if (searchTimer) clearTimeout(searchTimer)
-  searchTimer = setTimeout(() => void load(), 300)
-})
+applyRouteScope()
 
-watch(
-  () => route.query.scope,
-  () => {
-    const before = scope.value
-    applyRouteScope()
-    if (scope.value !== before) {
-      page.value = 1
-      void load()
-    }
-  },
-)
+const filters = [scope, entryFrom, entryTo, filterCustomer, filterChannel, filterChannelCategory, filterSettlementMethod,
+  filterReminderType, filterFollowupStatus, loadType, filterLargeAmount, filterReceivablePending, sortByReceivable, search, pageSize]
+watch(filters, () => { groupPage.value = 1 }, { flush: 'sync' })
+const listFilters = [...filters, byCustomer, detailCustomer]
+watch(listFilters, () => { page.value = 1 }, { flush: 'sync' })
+watch([...listFilters, page], (_, previous, onCleanup) => {
+  clearSelection()
+  listRevision++
+  loading.value = true
+  const changedSearch = previous.length && previous[filters.indexOf(search)] !== search.value
+  if (changedSearch && search.value) {
+    const timer = setTimeout(load, 300)
+    onCleanup(() => clearTimeout(timer))
+  } else void load()
+}, { immediate: true })
 
-onMounted(() => {
-  applyRouteScope()
-  void loadFilterOptions()
-  void load()
-  void loadSummary()
-  void loadRanking()
-})
+onMounted(loadFilterOptions)
+useWorkspaceRefresh(load)
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 w-full flex-col gap-4">
-    <div class="flex shrink-0 flex-wrap items-end justify-between gap-3">
-      <div class="min-w-0">
+  <div class="flex h-full min-h-0 w-full flex-col gap-2">
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-2">
+      <div class="flex min-w-0 flex-wrap items-center gap-3">
         <h1 class="page-h2">催款管理</h1>
-        <div class="payment-summary-bar mt-1.5">
-          <span class="payment-summary-bar__item">
-            <span class="payment-summary-bar__dot payment-summary-bar__dot--todo" aria-hidden="true" />
-            <span class="payment-summary-bar__label">待催</span>
-            <span class="payment-summary-bar__count">{{ todoCount }}</span>
-          </span>
-          <span class="payment-summary-bar__item">
-            <span class="payment-summary-bar__dot payment-summary-bar__dot--unpaid" aria-hidden="true" />
-            <span class="payment-summary-bar__label">全部未付款</span>
-            <span class="payment-summary-bar__count">{{ allUnpaidCount }}</span>
-          </span>
-          <span class="payment-summary-bar__item">
-            <span class="payment-summary-bar__dot payment-summary-bar__dot--overdue" aria-hidden="true" />
-            <span class="payment-summary-bar__label">逾期</span>
-            <span class="payment-summary-bar__count">{{ overdueCount }}</span>
-          </span>
-          <span class="payment-summary-bar__divider" aria-hidden="true" />
-          <span class="payment-summary-bar__total">当前列表 {{ total }} 条</span>
-        </div>
+        <NRadioGroup :value="scope" size="small" @update:value="onScopeTabChange">
+          <NRadioButton v-for="tab in scopeTabs" :key="tab.key" :value="tab.key"
+            :title="tab.key === 'todo' ? '日常待催，不含月结' : undefined">
+            {{ tab.label }} <span class="tabular-nums">{{ scopeCounts[tab.key] ?? '—' }}</span>
+          </NRadioButton>
+          <NRadioButton v-if="!scopeTabs.some(t => t.key === scope)" :value="scope">
+            {{ paymentReminderTypeLabel(scope) }} {{ total }}
+          </NRadioButton>
+        </NRadioGroup>
       </div>
       <div class="flex shrink-0 items-center gap-2">
+        <NPopover v-if="!byCustomer" trigger="click" placement="bottom-end">
+          <template #trigger><NButton size="small">列设置</NButton></template>
+          <div class="flex flex-col gap-2">
+            <NCheckbox v-for="field in extraFields" :key="field.key" :checked="shown.includes(field.key)"
+              @update:checked="v => shown = v ? [...shown, field.key] : shown.filter(k => k !== field.key)">
+              {{ field.label }}
+            </NCheckbox>
+          </div>
+        </NPopover>
         <NButton size="small" :loading="loading" @click="reloadAfterMutation">刷新</NButton>
-        <NButton size="small" :loading="exporting" :disabled="total <= 0" @click="handleExport">
-          导出
+        <NButton size="small" :loading="exporting" :disabled="loading || total <= 0" @click="handleExport">
+          导出运单
         </NButton>
       </div>
     </div>
 
     <div class="payment-reminders-filters panel shrink-0 px-3 py-2">
       <div class="payment-reminders-filters__row scrollbar-subtle">
-        <NRadioGroup
-          :value="scope"
-          size="small"
-          class="payment-reminders-scope-tabs shrink-0"
-          @update:value="onScopeTabChange"
-        >
-          <NRadioButton value="todo" title="不含月结；月结请用「全部未付款」或结算方式筛选">
-            待催
-          </NRadioButton>
-          <NRadioButton value="all_unpaid">全部未付款</NRadioButton>
-        </NRadioGroup>
-        <NSelect
+        <div class="flex items-center gap-1">
+          <NSelect :value="null" :options="entryPresets" placeholder="入库快捷"
+            size="small" style="width: 108px" :consistent-menu-width="false" @update:value="applyEntryPreset" />
+          <NDatePicker v-model:formatted-value="entryFrom" type="date" size="small" clearable
+            value-format="yyyy-MM-dd" placeholder="入库起始" style="width: 132px"
+            :is-date-disabled="(ts: number) => !!entryTo && ymdFromTs(ts) > entryTo" />
+          <span class="text-xs text-[var(--color-muted)]">至</span>
+          <NDatePicker v-model:formatted-value="entryTo" type="date" size="small" clearable
+            value-format="yyyy-MM-dd" placeholder="入库截止" style="width: 132px"
+            :is-date-disabled="(ts: number) => !!entryFrom && ymdFromTs(ts) < entryFrom" />
+        </div>
+        <NTag v-if="detailCustomer !== null" closable type="info" @close="detailCustomer = null">
+          {{ detailCustomer || '未填客户' }}
+        </NTag>
+        <NSelect v-else
           v-model:value="filterCustomer"
           :options="customerOptions"
           clearable
@@ -1133,27 +1213,16 @@ onMounted(() => {
           size="small"
         />
         <NSelect
-          v-model:value="filterChannelCategory"
-          :options="channelCategoryOptions"
-          clearable
-          filterable
-          placeholder="渠道大类"
-          class="payment-reminders-filter-select"
-          size="small"
+          v-model:value="filterChannel"
+          :options="channelOptions"
+          :filter="(term, option) => [option.label, option.value].some(v => String(v).toLowerCase().includes(term.toLowerCase().trim()))"
+          clearable filterable placeholder="渠道" size="small" style="width: 150px"
         />
         <NSelect
           v-model:value="filterSettlementMethod"
           :options="[...SETTLEMENT_METHOD_FILTER_OPTIONS]"
           clearable
           placeholder="结算方式"
-          class="payment-reminders-filter-select payment-reminders-filter-select--wide"
-          size="small"
-        />
-        <NSelect
-          v-model:value="filterReminderType"
-          :options="[...PAYMENT_REMINDER_TYPE_OPTIONS]"
-          clearable
-          placeholder="提醒类型"
           class="payment-reminders-filter-select payment-reminders-filter-select--wide"
           size="small"
         />
@@ -1168,83 +1237,65 @@ onMounted(() => {
         <NInput
           v-model:value="search"
           clearable
-          placeholder="运单号 / 客户单号 / 关联单号 / 货件号"
+          placeholder="搜索单号 / 货件号" title="运单号、客户单号、关联单号、货件号"
           class="payment-reminders-filter-search"
           size="small"
         />
-        <NCheckbox v-model:checked="filterFclOnly" size="small" class="shrink-0">
-          整柜
-        </NCheckbox>
-        <NCheckbox v-model:checked="filterLargeAmount" size="small" class="shrink-0">
-          1万以上
-        </NCheckbox>
-        <NCheckbox v-model:checked="filterReceivablePending" size="small" class="shrink-0">
-          应收待更新
-        </NCheckbox>
-        <NCheckbox v-model:checked="sortByReceivable" size="small" class="shrink-0">
-          按应收
-        </NCheckbox>
+        <NSelect v-model:value="loadType" size="small" :options="loadOptions" style="width: 108px" />
+        <NPopover trigger="click" placement="bottom-end">
+          <template #trigger>
+            <NButton size="small" :type="moreCount ? 'primary' : 'default'" secondary>
+              更多筛选{{ moreCount ? ' · ' + moreCount : '' }}
+            </NButton>
+          </template>
+          <div class="grid w-48 gap-3 py-1">
+            <NSelect
+              v-model:value="filterChannelCategory"
+              :options="channelCategoryOptions"
+              clearable
+              filterable
+              placeholder="渠道大类"
+              style="width: 100%"
+              size="small"
+            />
+            <NSelect
+              v-model:value="filterReminderType"
+              :options="[...PAYMENT_REMINDER_TYPE_OPTIONS]"
+              clearable
+              placeholder="提醒类型"
+              style="width: 100%"
+              size="small"
+            />
+            <NCheckbox v-model:checked="filterLargeAmount" @update:checked="v => { if (v) filterReceivablePending = false }" size="small" class="shrink-0">
+              1万以上
+            </NCheckbox>
+            <NCheckbox v-model:checked="filterReceivablePending" @update:checked="v => { if (v) filterLargeAmount = false }" size="small" class="shrink-0">
+              应收待更新
+            </NCheckbox>
+          </div>
+        </NPopover>
+        <NButton size="small" quaternary @click="resetFilters">重置</NButton>
       </div>
     </div>
 
-    <section class="payment-rank panel shrink-0 px-3 py-2">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <h2 class="text-sm font-semibold">客户欠款</h2>
-        <div class="flex items-center gap-2">
-          <span v-if="rankExpanded" class="text-sm">
-            合计欠款
-            <strong class="payment-rank__money">{{ formatReceivable(rankTotal) }}</strong>
-          </span>
-          <NButton
-            v-if="rankExpanded && customerRanks.length > 10"
-            size="tiny"
-            quaternary
-            @click="rankShowAll = !rankShowAll"
-          >
-            {{ rankShowAll ? '只看前十' : '展开全部' }}
-          </NButton>
-          <NButton size="tiny" quaternary @click="toggleRankPanel">
-            {{ rankExpanded ? '收起' : '展开' }}
-          </NButton>
-        </div>
-      </div>
-      <div v-show="rankExpanded">
-        <div class="mt-2 flex items-center gap-3 text-xs text-[var(--color-muted)]">
-          <span class="payment-rank__legend payment-rank__legend--overdue">已逾期</span>
-          <span class="payment-rank__legend payment-rank__legend--open">未逾期</span>
-        </div>
-        <p v-if="receivablePendingCount" class="mt-1 text-xs text-[var(--color-muted)]">
-          {{ receivablePendingCount }} 票未记应收或应收不大于 0，未计入排名
-        </p>
-        <p v-if="!visibleRanks.length" class="mt-2 text-sm text-[var(--color-muted)]">暂无可排名的应收</p>
-        <ol v-else class="payment-rank__list mt-2 space-y-1">
-          <li v-for="row in visibleRanks" :key="row.customer">
-            <button
-              type="button"
-              class="payment-rank__row"
-              :class="{ 'payment-rank__row--active': filterCustomer === row.customer }"
-              @click="toggleRankCustomer(row.customer)"
-            >
-              <span class="payment-rank__name" :title="row.customer">{{ row.customer }}</span>
-              <span class="payment-rank__bar">
-                <span
-                  class="payment-rank__overdue"
-                  :style="{ width: rankWidth(row.overdue) }"
-                />
-                <span
-                  class="payment-rank__open"
-                  :style="{ width: rankWidth(row.open) }"
-                />
-              </span>
-              <span class="payment-rank__money">{{ formatReceivable(row.total) }}</span>
-            </button>
-          </li>
-        </ol>
-      </div>
-    </section>
-
+    <div class="flex flex-wrap items-center gap-x-5 gap-y-1 px-1 text-sm tabular-nums">
+      <NRadioGroup size="small" :value="byCustomer ? 'customers' : 'shipments'"
+        @update:value="value => switchView(value === 'customers')">
+        <NRadioButton value="shipments">按运单</NRadioButton>
+        <NRadioButton value="customers">按客户</NRadioButton>
+      </NRadioGroup>
+      <NButton v-if="detailCustomer !== null" size="small" text type="primary" @click="switchView(true)">返回客户汇总</NButton>
+      <span v-if="byCustomer">{{ groups.length }} 组</span>
+      <span>当前 {{ total }} 票</span>
+      <span>应收合计 <strong>¥{{ formatReceivable(rankTotal) }}</strong></span>
+      <span>逾期金额 <strong class="text-red-600">¥{{ formatReceivable(overdueTotal) }}</strong></span>
+      <span v-if="receivablePendingCount" class="text-amber-600">应收待更新 {{ receivablePendingCount }} 票</span>
+    </div>
     <div class="min-h-0 flex-1 overflow-hidden rounded-lg border border-[var(--color-border)]">
-      <NDataTable
+      <NDataTable v-if="byCustomer" :columns="groupColumns" :data="groupRows" :loading="loading"
+        :row-key="(row: PaymentCustomerGroup) => row.customer" :bordered="false" flex-height
+        class="payment-customer-table h-full" size="small" :scroll-x="900" />
+      <NDataTable v-else
         v-model:checked-row-keys="checkedRowKeys"
         :row-key="rowKey"
         :columns="columns"
@@ -1254,7 +1305,7 @@ onMounted(() => {
         flex-height
         class="payment-reminders-table h-full"
         size="small"
-        :scroll-x="1900"
+        :scroll-x="tableWidth"
       />
     </div>
 
@@ -1326,6 +1377,8 @@ onMounted(() => {
           >
             <p class="text-xs text-zinc-500">
               {{ formatAbsoluteDateTime(item.followupTime) }}
+              <span v-if="item.nextFollowupDate"> · 下次跟进 {{ item.nextFollowupDate }}</span>
+              <span v-if="item.promisedPaymentDate"> · 承诺付款 {{ item.promisedPaymentDate }}</span>
               <span v-if="item.reminderType"> · {{ paymentReminderTypeLabel(item.reminderType) }}</span>
             </p>
             <p v-if="item.note" class="mt-2 whitespace-pre-wrap">{{ item.note }}</p>
@@ -1336,7 +1389,8 @@ onMounted(() => {
     </NDrawer>
 
     <div class="flex shrink-0 justify-end">
-      <NPagination
+      <NPagination v-if="byCustomer" v-model:page="groupPage" :item-count="groups.length" :page-size="groupSize" size="small" />
+      <NPagination v-else
         v-model:page="page"
         v-model:page-size="pageSize"
         :item-count="total"
@@ -1349,67 +1403,6 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.payment-summary-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 1rem 1.25rem;
-  font-size: 0.8125rem;
-  line-height: 1.25rem;
-  color: var(--color-fg);
-}
-
-.payment-summary-bar__item {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-}
-
-.payment-summary-bar__dot {
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 9999px;
-  flex-shrink: 0;
-}
-
-.payment-summary-bar__dot--todo {
-  background: #e02020;
-}
-
-.payment-summary-bar__dot--unpaid {
-  background: #f7b500;
-}
-
-.payment-summary-bar__dot--overdue {
-  background: #fa6400;
-}
-
-.payment-summary-bar__label {
-  color: var(--color-fg-secondary, #52525b);
-}
-
-.payment-summary-bar__count {
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  color: var(--color-fg-emphasis, #18181b);
-}
-
-.payment-summary-bar__divider {
-  width: 1px;
-  height: 0.875rem;
-  background: var(--color-border, #e4e4e7);
-  flex-shrink: 0;
-}
-
-.payment-summary-bar__total {
-  color: #999999;
-  font-variant-numeric: tabular-nums;
-}
-
-.payment-reminders-scope-tabs {
-  flex-shrink: 0;
-}
-
 .payment-reminders-selection-bar {
   border: 1px solid color-mix(in srgb, var(--color-accent-text) 28%, var(--color-border));
   background: color-mix(in srgb, var(--color-accent-text) 6%, transparent);
@@ -1541,90 +1534,12 @@ onMounted(() => {
   min-width: 0;
 }
 
-.payment-rank__row {
-  display: grid;
-  width: 100%;
-  grid-template-columns: 8rem minmax(0, 1fr) 6.5rem;
-  align-items: center;
-  gap: 0.5rem;
-  border: none;
-  border-radius: 0.375rem;
-  background: transparent;
-  padding: 0.15rem 0.25rem;
-  text-align: left;
-  cursor: pointer;
-}
-
-.payment-rank__row:hover,
-.payment-rank__row--active {
-  background: rgb(139 92 246 / 0.08);
-}
-
-.payment-rank__name {
-  overflow: hidden;
-  font-size: 0.75rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.payment-rank__list {
-  max-height: 16rem;
-  overflow: auto;
-}
-
-.payment-rank__bar {
-  display: flex;
-  height: 0.55rem;
-  overflow: hidden;
-  border-radius: 999px;
-}
-
-.payment-rank__overdue,
-.payment-rank__open {
-  height: 100%;
-}
-
-.payment-rank__overdue {
-  background: rgb(244 63 94);
-}
-
-.payment-rank__open {
-  background: rgb(14 165 233);
-}
-
-.payment-rank__money {
-  font-size: 0.75rem;
-  font-weight: 700;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-}
-
-.payment-rank__legend::before {
-  content: '';
-  display: inline-block;
-  width: 0.55rem;
-  height: 0.55rem;
-  margin-right: 0.25rem;
-  border-radius: 999px;
-  vertical-align: -1px;
-}
-
-.payment-rank__legend--overdue::before {
-  background: rgb(244 63 94);
-}
-
-.payment-rank__legend--open::before {
-  background: rgb(14 165 233);
-}
-
 .payment-reminders-filters__row {
   display: flex;
   min-width: 0;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
-  overflow-x: auto;
-  overflow-y: hidden;
 }
 
 .payment-reminders-filters__row > * {

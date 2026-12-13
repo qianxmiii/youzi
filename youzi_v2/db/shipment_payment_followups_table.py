@@ -37,5 +37,9 @@ _INDEXES = [
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute(_CREATE_SQL)
+    existing = {row[1] for row in conn.execute(f"PRAGMA table_info({TABLE_NAME})")}
+    for field in ("next_followup_date", "promised_payment_date"):
+        if field not in existing:
+            conn.execute(f"ALTER TABLE {TABLE_NAME} ADD COLUMN {field} TEXT")
     for sql in _INDEXES:
         conn.execute(sql)

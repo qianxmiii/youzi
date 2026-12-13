@@ -86,6 +86,7 @@ curl "http://127.0.0.1:3001/api/v1/workbench/overview?todoLimit=8&arrivalLimit=6
 | GET | `/api/v1/bills-of-lading` | 分页查询提单，返回总票数、签收票数及港口筛选项。支持 `country`（默认 US，空字符串表示全部）、`search`、`state`、`delivery_scope`（`all` 全部、`open` 未全部签收、`delivered` 已全部签收）、`origin_port`、`destination_port`、`limit`、`offset`。传 `voyage_id` 查询绑定到该航次的提单，`port_call_id` 匹配指定起运或到港挂靠 |
 | GET | `/api/v1/bills-of-lading/detail` | 按查询参数 `bill_no` 读取提单、柜、清关证据及运单明细，包含运单渠道编码与渠道中文名 |
 | PUT | `/api/v1/bills-of-lading/binding` | 查询参数 `bill_no`，请求体传 `voyageId`、`originCallId`、`destinationCallId`；`voyageId: null` 解除绑定 |
+| PUT | `/api/v1/bills-of-lading/container-binding` | 更新提单中一组运单的柜号。查询参数 `bill_no`，请求体传原柜号 `previousContainerNo`、当前分组的 `shipmentIds` 和新柜号 `containerNo` |
 | POST | `/api/v1/shipment-routes` | 单票或批量新增DPS节点，最多50票，返回逐票结果；写请求不自动重试 |
 | POST | `/api/v1/tools/product-import` | 上传箱单发票，转换为产品导入模版；form 字段 `invoice` |
 | GET | `/api/v1/tools/product-import/download/{taskId}` | 下载生成的产品导入 .xls |
@@ -103,6 +104,10 @@ curl -O -J "http://127.0.0.1:3001/api/v1/tools/image-link-zip/jobs/{jobId}/downl
 ```
 
 ## 运单 shipments
+
+### DPS 订单签收
+
+`POST /api/v1/shipments/sign` 接收 `ids` 数组（1 至 50 个本地运单 ID）。仅允许转运中的订单，缺少或重复 DPS ID 时整批不提交。使用根级 DPS 授权及 `dps_updateOrderStatus.url`、`method`（默认 PUT），按字符串数组 `commerceWaybillIds` 一次提交，状态固定为 `"3"`。按 DPS 整批成功响应更新本地订单状态并返回 `count`，不改签收时间、明细状态或轨迹。结果不明确时不自动重试，应先核对 DPS 再更新所选运单。
 
 前缀：`/api/v1/shipments`
 
@@ -123,9 +128,11 @@ curl -O -J "http://127.0.0.1:3001/api/v1/tools/image-link-zip/jobs/{jobId}/downl
 
 列的可选格式由模板接口的 `fields[].formats` 返回。国家支持 `country_name`、`country_code`，日期支持 `date_long`（`yyyy-mm-dd`）、`date_short`（`mm-dd`）。日期格式使用 Excel 日期单元格，短格式仍保留年份。省略格式时沿用原导出规则。
 
+导出传 `preview=true` 时返回 JSON，包含模板名、客户、匹配票数、前 5 票的表头和行，以及整个筛选范围内的未映射渠道。预览使用 Excel 导出规则，仅查询样本运单的产品明细。
+
 空白列使用模板内唯一的字段标识 `blank_<正整数>`，必须填写 `label`，导出时只写表头，数据单元格全部留空。
 
-自定义模板包含 `product_name` 时，按「查看产品」的数据来源查询 DPS 产品明细。中文和英文分别去重、用英文逗号分隔，同时有两种语言时分行写入同一格。没有明细或没有 DPS 运单 ID 时留空，每次最多查询 100 票。标准模板的「品名」沿用运单摘要。
+自定义模板包含 `product_name` 时，按「查看产品」的数据来源查询 DPS 产品明细。可选 `product_zh`（仅中文）或 `product_en`（仅英文），默认中英文分行写入同一格。每种语言分别去重并用英文逗号分隔。所选语言无品名、没有产品明细或缺少 DPS 运单 ID 时留空。每次最多查询 100 票。标准模板的「品名」沿用运单摘要。
 
 在列配置中将 `linkedTo` 设为下一列的字段标识，可把相邻两列合成一列。用第一列的表头，非空内容以换行分隔，并按各自配置的显示格式写入同一单元格。
 | POST | `/import` | Excel 导入 |
@@ -136,7 +143,7 @@ curl -O -J "http://127.0.0.1:3001/api/v1/tools/image-link-zip/jobs/{jobId}/downl
 | POST | `/sync-today-from-dps` | 港前「同步今天」：当天 00:00:00–23:59:59，依次同步提货中、已入仓（均 `orderTimeStart`/`orderTimeEnd`）；一步失败仍继续；无 body |
 | POST | `/sync-today-transit-from-dps` | 在途/港后「同步今天」：当天发运时间（`transitTimeDateRange[0]`/`[1]`），仅 `shipment_queryByPerson` 在途；无 body |
 | POST | `/download-dps-cargo-data` | DPS 货箱（`dps_data_download`）；body: 本地运单 `ids`，最多 50；单票 `{运单号}_data.ext`，多票 `{N}票数据_{YYYYMMDDHHmmss}.zip`（内含同名文件夹与各票 `_data` 文件） |
-| POST | `/dps-export-jobs` | 异步 DPS 导出（body: `exportType`、`ids`、可选 `splitSpec`；`exportType=markRename` 另需 `renameFields`、`renameSeparator`）。唛头（重命名）逐票下载，文件名按字段顺序拼接，空字段跳过；`addressCode` 为空时回退邮编；可选 `renameFolder`（如 `customerNo`）把相同值放进同一目录；`renameCountryLang`=`en`（默认国家码缩写如 AU）/`zh`（中文名）控制国家字段。单票且未选文件夹时直接下载该文件名，否则 zip `{N}票{M}件唛头_{时间}.zip`（M 为成功下载票的件数合计）。例：`shipmentNo`+`addressCode`+`ctns`、分隔符 `-` → `运单号-派送仓库或邮编-件数.pdf`。`exportType=markSelf`（唛头自生成）不调 DPS：按件数生成本地 102mm×102mm PDF（渠道英文名 / 运单号 / 客户单号 / Code128=运单号+4位箱序 / `PKG:i/N` / 国家码 / 邮编 / `MADE IN CHINA`）；单票 `{运单号}.pdf`，多票 `{N}票{M}件唛头(自生成)_{时间}.zip`。返回 `jobId`，轮询 `GET /dps-export-jobs/{id}`，完成后 `GET …/download` |
+| POST | `/dps-export-jobs` | 异步 DPS 导出（body: `exportType`、`ids`、可选 `splitSpec`；`exportType=markRename` 另需 `renameFields`、`renameSeparator`）。唛头（重命名）逐票下载，文件名按字段顺序拼接，空字段跳过；`addressCode` 为空时回退邮编；可选 `renameFolder`（如 `customerNo`）把相同值放进同一目录；`renameCountryLang`=`en`（默认国家码缩写如 AU）/`zh`（中文名）控制国家字段。单票且未选文件夹时直接下载该文件名，否则 zip `{N}票{M}件唛头_{YYYYMMDD}.zip`（M 为成功下载票的件数合计）。例：`shipmentNo`+`addressCode`+`ctns`、分隔符 `-` → `运单号-派送仓库或邮编-件数.pdf`。`exportType=markSelf`（唛头自生成）不调 DPS：按件数生成本地 102mm×102mm PDF（渠道英文名 / 运单号 / 客户单号 / Code128=运单号+4位箱序 / `PKG:i/N` / 国家码 / 邮编 / `MADE IN CHINA`）；单票 `{运单号}.pdf`，多票 `{N}票{M}件唛头(自生成)_{时间}.zip`。返回 `jobId`，轮询 `GET /dps-export-jobs/{id}`，完成后 `GET …/download` |
 | GET | `/dps-export-jobs/{job_id}` | 导出进度 `{ progress, message, done, failed }` |
 | GET | `/dps-export-jobs/{job_id}/download` | 导出完成后的文件 |
 | POST | `/download-dps-mark-data` | DPS 唛头（1 票 `dps_mark_download`，多票 `dps_batchmark_download`）；多票保存名 `{N}票{M}件唛头_{时间}.zip`；body: 本地运单 `ids`（前端下载菜单已改用 `/dps-export-jobs` 以展示进度） |
@@ -146,15 +153,19 @@ curl -O -J "http://127.0.0.1:3001/api/v1/tools/image-link-zip/jobs/{jobId}/downl
 | POST | `/receive-warehouse-entry-preview` | 进仓单预览：收货仓键、`config.dps_warehouse` 收货地址文案（勾选运单须同一收货仓） |
 | POST | `/download-dps-warehouse-entry` | 进仓单（`warehouse_entry_template.xlsx` 模板填充 + `dps_warehouse` 收货地址）；**`{N}票进仓单_{YYYYMMDD}.xlsx`** |
 | POST | `/download-dps-warehouse-entry-pdf` | 进仓单 PDF（先按模板生成 xlsx 再转 PDF，与 Excel 下载版式一致）；**`{N}票进仓单_{YYYYMMDD}.pdf`**；无 Excel/LibreOffice 转换能力时 503 |
-| POST | `/sync-route-status-from-dps` | 明细状态：按 `waybillId` 调 `config.dps_route_status_query`；`shipmentNos` 可选（最多 200），空则全部 |
+| POST | `/sync-route-status-from-dps` | 按 `waybillId` 查询 DPS 明细，同步运单明细状态及内部轨迹。批量同步跳过已签收和已取消运单，可指定运单补查（最多 200 票） |
 | GET | `/tracking-freshness-stats` | 轨迹新鲜度统计；含 `missingAmazonRefs`（转运中、派送仓库恰好 4 位，且货件号或亚马逊预约号为空或仅为 `1` 的票数） |
 | GET | `/tracking-sync/daily-stats` | 日同步统计 |
 | POST | `/exceptions/open` | 开启异常 |
 | POST | `/exceptions/close` | 关闭异常 |
 | POST | `/check-order-product-ctns` | 核对勾选运单的产品箱数合计与运单件数。body: `ids`，最多 50。一致票只返回 `matched` 计数；不一致与查询失败放在 `issues`（运单号、运单件数、产品总箱数、差额、说明） |
-| POST | `/api/v1/shipment-tracking-time-candidates/batch-review` | 批量审批签收时间。body: `ids`（最多 200）、`action`（`use_expected_delivery` 采用预计送仓 / `use_signed_track` 签收节点 / `reject` 暂不处理）。手动填写仍用单条审批 |
+| GET | `/api/v1/shipment-tracking-time-candidates/pending` | 待审批签收时间。预计送仓与当前签收时间完全一致的预计送仓候选不计入待办。分页前可按 `carrierCode`、`dateDirection`（`earlier` / `same` / `later`）和绝对天数区间筛选。`dateDifferenceDays` 是对照轨迹日期减推荐日期，承运商候选缺少第二条轨迹时用当前签收日期对照 |
+| POST | `/api/v1/shipment-tracking-time-candidates/batch-review` | 批量审批签收时间。请求包含 `ids`（最多 200）和 `action`（`approve` 采用推荐、`use_expected_delivery` 采用预计送仓、`use_signed_track` 采用对照轨迹、`reject` 保留当前签收）。手动填写仍用单条审批 |
+| POST | `/api/v1/shipment-tracking-time-candidates/recalculate-carrier-deliveries` | 用已保存的承运商轨迹重算所有待审批签收记录，包含已签收运单。返回核对、回填、一致和冲突的数量 |
 | GET | `/{item_id}/order-products` | 运单产品：按 `waybillId` 调 `config.dps_getOrderProduct`（查询参数 `commerceWaybillId`）。只返回 `cnName` 中文品名、`enName` 英文品名、`ctns` 箱数。无运单 ID 时 400 |
-| GET | `/{item_id}/tracking-logs` | 内部轨迹 |
+| GET | `/{item_id}/tracking-logs` | 内部轨迹，有 DPS 路由 ID 时返回 `dpsNodeId` |
+| GET | `/{item_id}/tracking-milestones` | 查询单票运单的九个时间轴节点，港前和在途运单均可查询 |
+| DELETE | `/{item_id}/tracking-logs/{log_id}` | 通过运单及本地轨迹 ID 查找 DPS 路由 ID。调用 `dps_deleteRouteByID` 配置的 DELETE 地址，末尾追加该 ID。DPS 确认后刷新内部轨迹，返回 `refreshed` |
 | GET | `/{item_id}/carrier-tracking-logs` | 承运商轨迹 |
 | POST | `/{item_id}/subscribe` | 订阅轨迹更新 + ETA 到港前每日提醒 |
 | DELETE | `/{item_id}/subscribe` | 取消订阅 |
@@ -165,7 +176,7 @@ curl -O -J "http://127.0.0.1:3001/api/v1/tools/image-link-zip/jobs/{jobId}/downl
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/payment-reminders` | 催款列表（`scope` / `customer` / `channelCategory` / `settlementMethod` / `reminderType` / `followupStatus` / `search` / `fclOnly` / `minReceivable` / `sortBy=receivable`；`search` 匹配运单号、客户单号、关联单号、货件号；`channelCategory` 为渠道大类；`fclOnly` 默认 `false` 排除整柜，`true` 仅整柜；`scope=todo` 排除月结；不含港前状态：已下单 `0`、提货中 `01`、已入仓 `1`、已取消 `4`；含 `receivableCny` 应收，人民币。`minReceivable` 只保留达到该金额的票，空应收不计入；`receivablePending=true` 只保留未记应收或应收小于等于 0 的票；`sortBy=receivable` 按应收从高到低，空应收仍在最后） |
+| GET | `/payment-reminders` | 催款列表、排行和导出支持 `channelCode` 精确筛选，可与 `channelCategory` 叠加。催款跟进单票与批量 POST 可传 nextFollowupDate 和 promisedPaymentDate（YYYY-MM-DD 或 null），最新记录决定提醒。列表 scope=followup_due 包含任一日期已到的未付款运单（含月结）。列表传 `includeGroups=true` 时，`ranking.groups` 包含分页前全部客户汇总，按应收降序，shipmentCount 含待更新票数，pendingCount 为待更新票数。列表和导出传 `customerMissing=true` 仅查询无客户名称的运单。列表响应含 scopeCounts（当前筛选下的各范围数量）和 ranking（当前范围全部页的客户排行、应收及逾期金额）。列表、导出及排名支持 scope=monthly（月结客户）、scope=overdue（含月结逾期）、includeFcl=true（全部装载，优先于 fclOnly）。催款列表、汇总、客户排名和导出支持可选入库日期 entryFrom / entryTo（YYYY-MM-DD，含首尾，优先运单入仓日期，缺失时取轨迹入库日期）。催款列表（`scope` / `customer` / `channelCategory` / `settlementMethod` / `reminderType` / `followupStatus` / `search` / `fclOnly` / `minReceivable` / `sortBy=receivable`；`search` 匹配运单号、客户单号、关联单号、货件号；`channelCategory` 为渠道大类；`fclOnly` 默认 `false` 排除整柜，`true` 仅整柜；`scope=todo` 排除月结；不含港前状态：已下单 `0`、提货中 `01`、已入仓 `1`、已取消 `4`；含 `receivableCny` 应收，人民币。`minReceivable` 只保留达到该金额的票，空应收不计入；`receivablePending=true` 只保留未记应收或应收小于等于 0 的票；`sortBy=receivable` 按应收从高到低，空应收仍在最后） |
 | GET | `/payment-reminders/customer-ranking` | 当前筛选下按客户汇总大于 0 的应收，最多 100 名。条内分开已逾期和未逾期。不含 `customer` 筛选，也不含港前状态。`pendingCount` 是未记应收或应收不大于 0 的票数。页面默认收起 |
 | GET | `/payment-reminders/summary` | 数量统计：`todoCount` / `allUnpaidCount` / `overdueCount`（侧栏角标、页面标题；默认排除整柜和港前状态；`todoCount`/`overdueCount` 排除月结） |
 | GET | `/payment-reminders/export` | 导出当前筛选为 Excel（上限 10000；含 `fclOnly`） |
@@ -288,6 +299,8 @@ curl -X POST "http://127.0.0.1:3001/api/v1/vessel-schedules/import" -F "file=@�
 | POST | `/api/v1/customer-addresses/import` | 上传 `.xlsx`，只新增。客户不存在或必填缺失的行跳过 |
 
 ## 订单流转 order-flow
+
+后台「模块管理」通过 `GET /api/v1/settings/modules` 读取状态，通过 `PUT /api/v1/settings/modules/{module_id}` 提交 `{enabled}`。订单流转（`order-flow`）默认停用，停用时相关 API 返回 409，订单及待销售确认费用轮询暂停。开关保存至 `app_settings`，恢复启用时沿用原轮询配置。
 
 独立于运单。鉴权用 `config.json` 的 `dps_ddlz_authorization`，列表地址用 `dps_ddlz_getOrders.url`。定时拉取默认关闭，间隔 5 分钟。
 
@@ -434,12 +447,13 @@ curl "http://127.0.0.1:3001/api/v1/shipments?groupNo=G260618001&limit=20"
 | GET | `/api/v1/scheduled-tasks/overview` | 计划任务概览 |
 | PUT | `/api/v1/scheduled-tasks/settings` | 更新同步配置 |
 | GET | `/api/v1/scheduled-tasks/jobs` | 同步任务历史 |
+| GET | `/api/v1/scheduled-tasks/jobs/{job_id}/errors` | 按执行记录读取异常总数和已留存的错误明细，最多 50 条，列表仅返回前 5 条 |
 | POST | `/api/v1/scheduled-tasks/run-*-sync` | 手动触发同步 |
 | POST | `/api/v1/scheduled-tasks/run-dps-shipment-sync` | DPS 运单全量同步（`shipment_queryByPerson`；body 可选发运时间，默认当月） |
 | POST | `/api/v1/scheduled-tasks/run-dps-shipment-sync-pickup` | DPS **提货中**同步（`shipment_queryByPerson_pickup`；发运时间与主任务共用配置） |
 | POST | `/api/v1/scheduled-tasks/run-dps-shipment-sync-warehoused` | DPS **已入仓**同步（`shipment_queryByPerson_warehoused`；发运时间与主任务共用配置） |
 | POST | `/api/v1/scheduled-tasks/run-dps-shipment-sync-all` | 依次执行提货中、已入仓、在途三项 DPS 运单同步；某一步失败仍继续下一步。body 可选发运时间 |
-| POST | `/api/v1/scheduled-tasks/run-dps-route-status-sync` | 更新全部明细状态（有 `waybillId` 的运单；无 body） |
+| POST | `/api/v1/scheduled-tasks/run-dps-route-status-sync` | 更新有 `waybillId` 的运单明细状态，跳过已签收和已取消 |
 | POST | `/api/v1/notifications/wecom/test` | 企业微信通知测试（详见 [wecom-aibot.md](./wecom-aibot.md)；body 可选 `{ "content": "..." }`） |
 
 ## 每日同步 daily-sync
@@ -467,7 +481,8 @@ curl "http://127.0.0.1:3001/api/v1/shipments?groupNo=G260618001&limit=20"
 | 前缀 | 说明 |
 |------|------|
 | `/api/v1/dict/{dict_type}` | 字典项 |
-| `/api/v1/admin/code-tables/*` | 码表管理 + Excel 导入 |
+| `/api/v1/admin/code-tables/*` | 码表管理 + Excel 导入。渠道和承运商列表（含 `/api/v1/channels`）传 `includeReferences=true` 返回全部状态的引用票数 `shipmentCount` 和单独的待核票数 `ambiguousShipmentCount`，按编码、承运商 ID、历史名称依次匹配。GET `/api/v1/admin/code-tables/{table_name}/references/shipments` 按 code 查询引用明细，ambiguous=true 仅查待核，支持 limit 和 offset 分页。列表可传 activeOnly=true/false 筛选启用/停用，省略返回全部。承运商列表 vendorStatus 为 matched、missing、skipped 或 unknown，仅检查配置匹配。PATCH /api/v1/admin/code-tables/{table_name}/active?code=…&active=true 或 false 仅更新启用状态及更新时间 |
+| `/api/v1/admin/shipment-data-issues` | 汇总未签收在途运单的码表和轨迹配置缺项。传 `kind=channel` 或 `kind=carrier`；附 `issue`、`code` 可分页查看对应运单 |
 
 新增承运商时，重复编码返回 HTTP 409，响应 `detail` 提示修改现有记录或换用其他编码。前端共用 API 客户端将请求错误转成可读的 `message`，状态码与响应体仍可用于业务判断。
 
@@ -596,7 +611,7 @@ curl "http://127.0.0.1:3001/api/v1/shipments?groupNo=G260618001&limit=20"
 
 ### 港前和在途运单内部备注
 
-港前和在途运单均可从操作列修改单票内部备注。批量修改时，勾选运单，再从表格下方选择「运单维护 → 内部备注」。默认追加，可切换为覆盖。追加预览使用列表备注，提交时读取 DPS 最新备注并另起一行拼接。覆盖模式留空保存会清空原备注。
+港前和在途运单均可从操作列「… → 内部备注」修改单票备注。批量修改时，勾选运单，再从表格下方选择「运单维护 → 内部备注」。默认追加，可切换为覆盖。追加预览使用列表备注，提交时读取 DPS 最新备注并另起一行拼接。覆盖模式留空保存会清空原备注。
 
 同一接口传 `mode: "append"` 时执行追加，不传 `mode` 时沿用覆盖。追加内容不能为空，拼接结果超过 5000 字符或缺少远端备注字段的运单单独失败。相同完整备注合并写入。写入结果不确定时回读核对，无法确认的票标为待核对，重试仅提交明确失败的票。追加响应增加 `unknown` 和逐票 `remarkResults`，任务历史只记录运单号和处理结果。追加依赖 DPS 整段覆盖接口，DPS 内同时编辑同一票仍可能发生覆盖冲突。
 

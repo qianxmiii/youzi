@@ -113,8 +113,9 @@ python youzi_v2/scripts/sync_all_tracking_scheduled.py
   - **`dps_data_download`**（货箱）：exportBox；**POST** + `?ids=` 单个 waybillId；**单票**保存为 `{运单号}_data.ext`；**多票**各文件重命名后装入文件夹 `{N}票数据_{YYYYMMDDHHmmss}/`，压缩包名为 **`{N}票数据_{YYYYMMDDHHmmss}.zip`**
   - **`dps_mark_download`**（单个唛头）：**POST** + `?id=waybillId&type=2`（`type` 可在块内配置，默认 `2`）；**单票**用 DPS 原名（无则回退 `{运单号}_mark.ext`）
   - **`dps_batchmark_download`**（多个唛头）：**POST**，JSON body 为 waybillId **数组**；多票包名 `{YYYYMMDDHHmmss}.ext`
-  - **唛头 / 唛头（重命名）**：多票压缩包命名 **`{N}票{M}件唛头_{YYYYMMDDHHmmss}.zip`**（N 票数、M 件数合计）。重命名另按所选字段顺序与分隔符命名单文件（如 `运单号-派送仓库-件数.pdf`）；可选文件夹字段（如客户单号），相同值放入同一目录
+  - **唛头（重命名）**：压缩包命名为 **`{N}票{M}件唛头_{YYYYMMDD}.zip`**（N 为票数，M 为件数合计）。包内文件按所选字段顺序与分隔符命名（如 `运单号-派送仓库-件数.pdf`），可按客户单号等字段分文件夹。普通「唛头」的多票压缩包使用 **`{N}票{M}件唛头_{YYYYMMDDHHmmss}.zip`**
   - **唛头（自生成）**：不请求 DPS；本地生成 102mm×102mm 多页 PDF（一页一件），条码为运单号+4 位箱序；多票包名 **`{N}票{M}件唛头(自生成)_{YYYYMMDDHHmmss}.zip`**；依赖 `reportlab`
+  - **唛头（自生成·无条形码）**：使用 `markSelfNoBarcode` 导出类型，每件一页。文字连续排版并在 102 mm × 102 mm 标签内居中，文件名带「无条形码」标记。
   - **`dps_packinglist_download`**（箱单发票）：**POST** + URL **`?ids=`** waybillId（多票英文逗号拼接，如 `2109884564244705282,2109884627163459585`，无 body）；单票保存 **`{运单号}_箱单发票.ext`**，多票文件名沿用 DPS 原名
   - **`dps_warehouseform_download`**（排仓单）：**POST** + URL **`?ids=`** waybillId（多票英文逗号拼接，如 `2099310173320552449,2109884564244705282`，无 body）；**每批最多 50 个 id**，勾选超过 50 票时后端自动分批请求，多批结果打包 zip；单票 **`{运单号}_排仓单.ext`**
   - **进仓单（模板）**：`youzi_v2/config/templates/warehouse_entry_template.xlsx`（可选根配置 **`warehouse_entry_template`** 指向其它 xlsx）；按占位符 `{日期}` `{收货仓}` `{收货地址}` `{运单号}` `{合计件数}` 等填充勾选运单；收货地址来自 **`dps_warehouse`**；文件名 **`{N}票进仓单_{YYYYMMDD}.xlsx`**（不依赖 DPS 下载）

@@ -295,6 +295,7 @@ erDiagram
 | app_settings | 应用设置键值，含新增路由常用节点 `shipment_route.presets` |
 | bill_of_lading_bindings | 按规范化提单号保存一个航次及起运港、目的港挂靠 ID |
 | shipment_customs_nodes | 按运单号与进出口阶段保留最新的 DPS 查验或放行节点 |
+| shipment_bill_milestones | 按运单号与明细状态保存提单时间轴使用的最早有效节点时间，由 DPS 运单同步和明细状态同步写入 |
 | quote_history | 报价历史（含提货费 / 派送费 / 超长费 / 超尺寸费 等） |
 | addresses | 派送地址簿 |
 | addresses_warehouse | 仓库地址簿 |

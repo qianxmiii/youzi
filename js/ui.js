@@ -177,6 +177,23 @@ function createTipBadge(tip, container, type, textColor, index) {
 }
 
 // 添加新的一行
+async function copySummaryContent(targetId, button) {
+    const text = document.getElementById(targetId).innerText.trim();
+    try {
+        await navigator.clipboard.writeText(text);
+        clearTimeout(button.copyFeedbackTimer);
+        const hint = button.closest('.summary-copy-section').querySelector('.summary-copy-hint');
+        hint.textContent = '✓ 已复制';
+        button.classList.add('is-copied');
+        button.copyFeedbackTimer = setTimeout(() => {
+            hint.textContent = '点击下方内容复制';
+            button.classList.remove('is-copied');
+        }, 1800);
+    } catch (error) {
+        showToast('复制失败，请手动选择内容复制', 'error');
+    }
+}
+
 function addRow() {
     let table = document.getElementById('box-table');
     let newRow = document.createElement('tr');
@@ -197,6 +214,7 @@ function addRow() {
         <td class="result-cell">0 kg</td>
         <td class="result-cell">0 kg</td>
         <td class="result-cell">0 cm</td>
+              <td class="result-cell single-billing-weight">0 kg</td>
         <td>
             <button type="button" class="btn btn-success btn-sm box-row-action" onclick="addRow()" title="新增行" aria-label="新增行"><i class="bi bi-plus" aria-hidden="true"></i></button>
             <button type="button" class="btn btn-danger btn-sm box-row-action" onclick="deleteRow(event)" title="删除当前行" aria-label="删除当前行"><i class="bi bi-dash" aria-hidden="true"></i></button>
@@ -267,6 +285,7 @@ function copyRow(event) {
         <td class="result-cell">0 kg</td>
         <td class="result-cell">0 kg</td>
         <td class="result-cell">0 cm</td>
+              <td class="result-cell single-billing-weight">0 kg</td>
         <td>
             <button type="button" class="btn btn-success btn-sm box-row-action" onclick="addRow()" title="新增行" aria-label="新增行"><i class="bi bi-plus" aria-hidden="true"></i></button>
             <button type="button" class="btn btn-danger btn-sm box-row-action" onclick="deleteRow(event)" title="删除当前行" aria-label="删除当前行"><i class="bi bi-dash" aria-hidden="true"></i></button>

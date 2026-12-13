@@ -122,8 +122,12 @@ function calculate() {
     let totalQuantity = new Decimal(0);
     let totalVolume = new Decimal(0);
     let totalWeight = new Decimal(0);
-    let totalDimensionWeight = new Decimal(0);
+    let totalBoxVolume = new Decimal(0);
+    let billingActualWeight = new Decimal(0);
+    let billingBoxVolume = new Decimal(0);
+    let expressBillingVolume = new Decimal(0);
     let deliveryMethod = document.getElementById("delivery-method").value;
+    const volumeRatio = deliveryMethod === '快递5000' ? 5000 : 6000;
     let calCountry = document.getElementById("cal-country").value;
     let calChannel = document.getElementById("cal-channel").value;
     
@@ -140,37 +144,36 @@ function calculate() {
         let weight = new Decimal(row.querySelector('.weight').value || 0);
         let quantity = new Decimal(row.querySelector('.quantity').value || 0);
 
-        sizeinfo += `\n${weight}kg ${length}*${width}*${height}cm ${quantity}箱`;
+        sizeinfo += `\n${weight}kg ${length}*${width}*${height}cm ${quantity}${new Decimal(weight).greaterThanOrEqualTo(50) ? '托' : '箱'}`;
         // 计算体积 (cbm)
-        let volume = length.mul(width).mul(height).mul(quantity).dividedBy(1000000);
+        const singleBoxVolume = length.mul(width).mul(height);
+        const rowBoxVolume = singleBoxVolume.mul(quantity);
+        let volume = rowBoxVolume.dividedBy(1000000);
         volume = volume.mul(100).ceil().div(100); // 保留两位小数并向上取整
 
         // 计算单箱材积 (kg)
-        let volumeRatio = deliveryMethod == "快递5000" ? new Decimal(5000) : new Decimal(6000);
-        
-        let singleDimensionWeight = length.mul(width).mul(height).div(volumeRatio).ceil(); // 向上取整
+        const singleDimensionWeight = singleBoxVolume.div(volumeRatio);
 
         // 计算实重 (kg)
-        let rowWeight = weight.mul(quantity).mul(100).ceil().div(100); // 保留两位小数并向上取整
+        const rowWeight = weight.mul(quantity);
 
         // 计算材积重 (kg) —— 与派送方式联动（快递5000 使用 5000，否则使用 6000）
-        let dimensionWeight = length
-            .mul(width)
-            .mul(height)
-            .mul(quantity)
-            .div(volumeRatio)
-            .ceil(); // 向上取整
+        const dimensionWeight = rowBoxVolume.div(volumeRatio);
 
         // 检查派送方式为"快递派"时，调整实重和材积重
-        if (deliveryMethod == "海派") {
-            let minWeight = new Decimal(12).mul(quantity); // 最低实重和材积重要求
-            if (rowWeight.lessThan(minWeight)) rowWeight = minWeight; // 更新实重
-            if (dimensionWeight.lessThan(minWeight)) dimensionWeight = minWeight; // 更新材积重
-        } else if (deliveryMethod == "空派") {
-            let minWeight = new Decimal(10).mul(quantity); // 最低实重和材积重要求
-            if (rowWeight.lessThan(minWeight)) rowWeight = minWeight; // 更新实重
-            if (dimensionWeight.lessThan(minWeight)) dimensionWeight = minWeight; // 更新材积重
-        }
+        const minWeight = deliveryMethod === '海派' ? 12 : deliveryMethod === '空派' ? 10 : 0;
+        const hasCargo = weight.greaterThan(0) || singleDimensionWeight.greaterThan(0);
+        const singleBillingWeight = hasCargo
+            ? Decimal.max(weight, singleDimensionWeight, minWeight)
+            : new Decimal(0);
+        // 只对海派/空派补足单箱最低重量，再按整票实重与材积重取大。
+        // 原始实重、材积重不变，保底只作用于计费比较口径。
+        const minimumPerBox = hasCargo ? minWeight : 0;
+        billingActualWeight = billingActualWeight.add(Decimal.max(weight, minimumPerBox).mul(quantity));
+        // 按体积单位累计材积计费口径，避免反复除以材积系数产生误差。
+        billingBoxVolume = billingBoxVolume.add(Decimal.max(singleBoxVolume, volumeRatio * minimumPerBox).mul(quantity));
+        expressBillingVolume = expressBillingVolume.add(Decimal.max(rowWeight.mul(volumeRatio), rowBoxVolume));
+        row.querySelector('.single-billing-weight').textContent = `${singleBillingWeight.toDecimalPlaces(3)} kg`;
 
 
         // 计算周长 (cm)
@@ -179,9 +182,9 @@ function calculate() {
 
         // 更新单行数据
         row.querySelector('.result-cell:nth-child(7)').innerText = `${volume} cbm`;
-        row.querySelector('.result-cell:nth-child(8)').innerText = `${singleDimensionWeight} kg`; // 新增列
+        row.querySelector('.result-cell:nth-child(8)').innerText = `${singleDimensionWeight.toDecimalPlaces(3)} kg`;
         row.querySelector('.result-cell:nth-child(9)').innerText = `${rowWeight} kg`;
-        row.querySelector('.result-cell:nth-child(10)').innerText = `${dimensionWeight} kg`;
+        row.querySelector('.result-cell:nth-child(10)').innerText = `${dimensionWeight.toDecimalPlaces(3)} kg`;
         row.querySelector('.result-cell:nth-child(11)').innerText = `${perimeter} cm`;
 
         let singleDimensionWeightCell = row.querySelector('.result-cell:nth-child(8)');
@@ -210,7 +213,7 @@ function calculate() {
         totalQuantity = totalQuantity.add(quantity);
         totalVolume = totalVolume.add(volume);
         totalWeight = totalWeight.add(rowWeight);
-        totalDimensionWeight = totalDimensionWeight.add(dimensionWeight);
+        totalBoxVolume = totalBoxVolume.add(rowBoxVolume);
 
         // 检查规则
         if (rules) {
@@ -244,7 +247,7 @@ function calculate() {
 
     totalVolume = totalVolume.mul(100).ceil().div(100);// 向上取整保留两位小数
     totalWeight = totalWeight.ceil(); // 向上取整
-    totalDimensionWeight = totalDimensionWeight.ceil();// 向上取整
+    const totalDimensionWeight = totalBoxVolume.div(volumeRatio).ceil();
 
     // 更新总计数据
     document.getElementById('total-volume').innerText = totalVolume.toString(); 
@@ -253,7 +256,9 @@ function calculate() {
     document.getElementById('total-dimension-weight').innerText = totalDimensionWeight.toString(); // 向上取整
 
     // 计算计费重
-    let billingWeight = Decimal.max(totalWeight, totalDimensionWeight.ceil()).ceil();
+    const billingWeight = (deliveryMethod === '快递5000'
+        ? expressBillingVolume
+        : Decimal.max(billingActualWeight.mul(volumeRatio), billingBoxVolume)).div(volumeRatio).ceil();
     document.getElementById('billing-weight').innerText = billingWeight.toString();
 
     // 计算泡比
@@ -263,7 +268,7 @@ function calculate() {
     }
 
      // 更新汇总信息
-     document.getElementById('summary-size').innerText = sizeinfo;
+     document.getElementById('summary-size').textContent = sizeinfo.trim();
      document.getElementById('summary-chargeweight').innerText = billingWeight;
      
      // 计算单箱实重，判断是否使用托（pallets）单位
@@ -271,7 +276,7 @@ function calculate() {
      let quantityUnit = 'ctns';
      if (totalQuantity.greaterThan(0)) {
          singleWeight = totalWeight.dividedBy(totalQuantity).toNumber();
-         if (singleWeight > 50) {
+         if (singleWeight >= 50) {
              quantityUnit = 'pallets';
          } else {
              if (totalQuantity.equals(1)) {
@@ -279,7 +284,7 @@ function calculate() {
              }
          }
      }
-     document.getElementById('summary-desc').innerText = `\n${totalQuantity}${quantityUnit} ${totalWeight}kg ${totalVolume}cbm `;
+     document.getElementById('summary-desc').textContent = `${totalQuantity}${quantityUnit} ${totalWeight}kg ${totalVolume}cbm`;
 
     // 获取DOM元素
     const warningsTextarea = document.getElementById('box-warnings');
@@ -611,7 +616,7 @@ function updateQuote() {
     
     let unit = 'ctns ';
     let unitCN = '箱'; // 中文单位
-    if (singleWeight > 50) {
+    if (singleWeight >= 50) {
         // 单箱实重大于50KG，使用托（pallets）单位
         unit = 'pallets ';
         unitCN = '托';
@@ -741,10 +746,13 @@ function updateQuote() {
         ? quotedAmount.div(billingQuantity)
         : new Decimal(customsFeeIsUSD ? priceUsd : priceRmb);
     const unitLabel = data.quoteType.includes("CBM") ? "cbm" : "kg";
+    const quoteDestination = customsFeeIsUSD && data.address && !/^To\s/i.test(data.address)
+        ? `To ${data.address}`
+        : data.address;
     const includedNames = included.map(fee => fee.name).join("、");
     const englishNames = {remote: "Remote address fee", residential: "Residential fee", overlength: "Overlength fee", oversize: "Oversize fee", overweight: "Overweight fee", pickup: "Pickup fee", delivery: "Delivery fee", customs: "Customs declaration fee", clearance: "Customs clearance fee"};
-    notes = `${data.address} ${data.totalQuantity.toFixed(0)}ctns ${data.totalWeight.toFixed(0)}kg ${quoteNumber(data.totalVolume)}cbm\n${data.isDDU ? "DDU" : "DDP"} ${customsFeeIsUSD ? data.channel : getCN(data.channel)}: ${quoteNumber(quotedUnit)} ${feeCurrency}/${unitLabel}`;
-    if (!data.quoteType.includes("单价")) notes += ` × ${billingQuantity}${unitLabel} = ${quoteNumber(quotedAmount)} ${feeCurrency}`;
+    notes = `${quoteDestination} ${data.totalQuantity.toFixed(0)}${customsFeeIsUSD ? (singleWeight > 50 ? "pallet" : data.totalQuantity.lte(1) ? "ctn" : "ctns") : (singleWeight > 50 ? "托" : "箱")} ${data.totalWeight.toFixed(0)}kg ${quoteNumber(data.totalVolume)}cbm\n${data.isDDU ? "DDU" : "DDP"} ${customsFeeIsUSD ? data.channel : getCN(data.channel)}: ${quoteNumber(quotedUnit)} ${feeCurrency}/${unitLabel}`;
+    if (!data.quoteType.includes("单价")) notes += ` * ${billingQuantity}${unitLabel} = ${quoteNumber(quotedAmount)} ${feeCurrency}`;
     notes += ` ${getTransitTime(data.country, data.channel, data.postcode, data.address)} ${customsFeeIsUSD ? "days" : "天"} ${MOQ}`;
     if (data.isMOQ && unitLabel === "kg") {
         notes += customsFeeIsUSD ? ` Minimum billable weight: ${moqValue}kg` : ` 最低计费重量：${moqValue}kg`;
@@ -757,6 +765,9 @@ function updateQuote() {
             : `\n${customsFeeIsUSD ? englishNames[fee.key] : fee.name}: ${quoteNumber(fee.amount)} ${feeCurrency}`;
     }
     notes += `\n${customsFeeIsUSD ? "Total fee" : "总费用"}: ${quotedAmount.add(separateTotal).ceil().toString()} ${feeCurrency}`;
+    if (data.quoteType === "通用-单价") {
+        notes = `${data.address} ${data.isDDU ? "DDU" : "DDP"} ${data.channel}: ${quoteNumber(quotedUnit)} usd/kg ${getTransitTime(data.country, data.channel, data.postcode, data.address)} days`;
+    }
     const addFeeRMB = new Decimal(0);
     const totalAllFeesRMB = totalPriceRMB.add(customsFeeIsUSD ? includedTotal.mul(exchange_rate) : includedTotal);
     let totalUnitPrice = new Decimal(0);
@@ -858,6 +869,7 @@ function renderAllBoxSpecsIntoTable(allBoxSpecs) {
                 <td class="result-cell">0 kg</td>
                 <td class="result-cell">0 kg</td>
                 <td class="result-cell">0 cm</td>
+              <td class="result-cell single-billing-weight">0 kg</td>
                 <td>
                     <button type="button" class="btn btn-success btn-sm box-row-action" onclick="addRow()" title="新增行" aria-label="新增行"><i class="bi bi-plus" aria-hidden="true"></i></button>
                     <button type="button" class="btn btn-danger btn-sm box-row-action" onclick="deleteRow(event)" title="删除当前行" aria-label="删除当前行"><i class="bi bi-dash" aria-hidden="true"></i></button>
@@ -1980,6 +1992,7 @@ function clearBoxTable() {
     firstRow.querySelector('.result-cell:nth-child(9)').innerText = '0 kg';
     firstRow.querySelector('.result-cell:nth-child(10)').innerText = '0 kg';
     firstRow.querySelector('.result-cell:nth-child(11)').innerText = '0 cm';
+    firstRow.querySelector('.single-billing-weight').textContent = '0 kg';
     
     // 移除所有警告样式
     firstRow.classList.remove('special-size-warning');
@@ -2799,6 +2812,236 @@ let batchQuoteData = {
 /**
  * 解析箱规信息
  */
+const batchAddressCargo = [];
+
+function batchUsesMultiSpec() {
+    return document.getElementById('batch-multi-spec').checked;
+}
+
+function toggleBatchMultiSpec() {
+    const multi = batchUsesMultiSpec();
+    document.getElementById('batch-multi-editor').hidden = !multi;
+    if (multi) renderBatchMatrix();
+    for (const id of ['batch-box-spec', 'batch-address-distribution']) {
+        document.getElementById(id).closest('.mb-3').hidden = multi;
+    }
+    batchQuoteData.results = [];
+    document.getElementById('batch-quote-tables-container').style.display = 'none';
+    document.getElementById('batch-quote-empty-state').style.display = 'block';
+    if (!multi) { parseBatchBoxSpec(); parseBatchAddressDistribution(); }
+}
+
+const batchMatrix = {validationRequested: false, addresses: ['', ''], rows: [{values: ['', '', '', ''], quantities: ['', '']}]};
+
+function addBatchMatrixRow() {
+    batchMatrix.rows.push({values: ['', '', '', ''], quantities: batchMatrix.addresses.map(() => '')});
+    renderBatchMatrix();
+}
+function addBatchMatrixAddress() {
+    batchMatrix.addresses.push('');
+    batchMatrix.rows.forEach(row => row.quantities.push(''));
+    renderBatchMatrix();
+}
+function batchMatrixAction(label, action, danger = false) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    // 连续录入时 Tab 只在表格输入框间移动，操作按钮仍可鼠标点击。
+    button.tabIndex = -1;
+    button.className = `btn btn-sm ${danger ? 'btn-outline-danger' : 'btn-outline-primary'} batch-matrix-action`;
+    button.textContent = label;
+    button.title = label === '×' ? '删除此项' : label;
+    button.setAttribute('aria-label', button.title);
+    button.onclick = action;
+    return button;
+}
+function parseBatchRecognition(raw) {
+    const lines = raw.trim().split(/\r?\n|\||== (?:LCL|Air) Load Item/).map(line => line.trim()).filter(Boolean);
+    const specs = [];
+    for (const [index, line] of lines.entries()) {
+        if (index === 0 && /^(?:箱数|数量|重量|quantity|qty)(?:\s|$)/i.test(line)) continue;
+        const excel = parseExcelTsvBoxPaste(line);
+        if (excel && excel.length === 1) { specs.push(excel[0]); continue; }
+        const dims = line.match(/(\d+(?:\.\d+)?)\s*(?:cm\s*)?[*xX×хХ]\s*(\d+(?:\.\d+)?)\s*(?:cm\s*)?[*xX×хХ]\s*(\d+(?:\.\d+)?)\s*(cm|mm|m|米|inch|in|英寸)?/i);
+        const weight = line.match(/(\d+(?:\.\d+)?)\s*(kgs?|lbs?|磅)/i);
+        if (!dims || !weight) throw Error(`第${index + 1}行无法识别尺寸或重量`);
+        const unit = (dims[4] || 'cm').toLowerCase();
+        const scale = ['inch','in','英寸'].includes(unit) ? 2.54 : unit === 'mm' ? 0.1 : ['m','米'].includes(unit) ? 100 : 1;
+        const w = Number(weight[1]) * (/^(lb|磅)/i.test(weight[2]) ? 0.453592 : 1);
+        const values = dims.slice(1,4).map(value => Math.ceil(Number(value) * scale));
+        if (w <= 0 || values.some(value => value <= 0)) throw Error(`第${index + 1}行重量或尺寸无效`);
+        specs.push({weight:Number(w.toFixed(2)),length:values[0],width:values[1],height:values[2]});
+    }
+    if (!specs.length) throw Error('请先输入箱规');
+    return specs;
+}
+function recognizeBatchMatrixSpecs() {
+    try {
+        const specs = parseBatchRecognition(document.getElementById('batch-matrix-recognition').value);
+        const rows = specs.map(spec => ({values:[spec.weight, Math.ceil(spec.length), Math.ceil(spec.width), Math.ceil(spec.height)].map(String), quantities:batchMatrix.addresses.map(() => '')}));
+        if (batchMatrix.rows.length === 1 && batchMatrix.rows[0].values.every(value => value === '') && batchMatrix.rows[0].quantities.every(value => value === '')) batchMatrix.rows = [];
+        batchMatrix.rows.push(...rows);
+        renderBatchMatrix();
+        showToast(`已追加${rows.length}项箱规，请填写各地址分配箱数`, 'success');
+    } catch (error) { showToast(error.message, 'warning'); }
+}
+
+function renderBatchMatrix() {
+    const container = document.getElementById('batch-matrix-container');
+    container.replaceChildren();
+    const table = document.createElement('table');
+    table.className = 'table table-bordered batch-matrix-table mb-0';
+    table.style.width = `${400 + batchMatrix.addresses.length * 148 + 110}px`;
+    const cols = document.createElement('colgroup');
+    for (let c = 0; c < 5 + batchMatrix.addresses.length; c++) {
+        const col = document.createElement('col'); col.style.width = (c < 4 ? 100 : c < 4 + batchMatrix.addresses.length ? 148 : 110) + 'px'; cols.append(col);
+    }
+    table.append(cols);
+    const head = table.createTHead().insertRow();
+    ['重量 kg', '长 cm', '宽 cm', '高 cm'].forEach(label => {
+        const th = document.createElement('th'); th.textContent = label; head.append(th);
+    });
+    batchMatrix.addresses.forEach((address, index) => {
+        const th = document.createElement('th');
+        const input = document.createElement('input');
+        input.className = 'form-control form-control-sm'; input.value = address;
+        input.placeholder = `地址${index + 1}仓码`;
+        input.setAttribute('aria-label', `地址${index + 1}仓码`);
+        input.oninput = () => {batchMatrix.addresses[index] = input.value.trim().toUpperCase(); updateBatchMatrix();};
+        const postcode = document.createElement('small');
+        postcode.className = 'batch-matrix-postcode d-block text-muted mt-1';
+        const remove = batchMatrixAction('×', () => {
+            if (batchMatrix.addresses.length <= 1) return showToast('至少保留一个地址列', 'warning');
+            batchMatrix.addresses.splice(index, 1);
+            batchMatrix.rows.forEach(row => row.quantities.splice(index, 1));
+            renderBatchMatrix();
+        }, true);
+        remove.title = `删除地址${index + 1}`; remove.setAttribute('aria-label', remove.title);
+        const addressHeading = document.createElement('div'); addressHeading.className = 'batch-matrix-address-heading';
+        addressHeading.append(input, remove);
+        th.append(addressHeading, postcode); head.append(th);
+    });
+    const totalHead = document.createElement('th');
+    const add = batchMatrixAction('＋', addBatchMatrixAddress);
+    add.title = '添加地址列'; add.setAttribute('aria-label', add.title);
+    totalHead.append('合计', add); head.append(totalHead);
+    const body = table.createTBody();
+    batchMatrix.rows.forEach((row, r) => {
+        const tr = body.insertRow();
+        [...row.values, ...row.quantities].forEach((value, c) => {
+            const td = tr.insertCell(), input = document.createElement('input');
+            input.type = 'number'; input.min = '0'; input.step = c < 4 ? 'any' : '1';
+            input.className = 'form-control form-control-sm'; input.value = value;
+            input.setAttribute('aria-label', `箱规${r + 1} ${c < 4 ? ['重量','长','宽','高'][c] : '地址' + (c - 3) + '箱数'}`);
+            input.oninput = () => {if(c < 4) row.values[c] = input.value; else row.quantities[c - 4] = input.value; updateBatchMatrix();};
+            td.append(input);
+        });
+        const operations = tr.insertCell();
+        const total = document.createElement('div'); total.className = 'batch-matrix-row-total';
+        const remove = batchMatrixAction('×', () => {
+            if (batchMatrix.rows.length <= 1) return showToast('至少保留一行箱规', 'warning');
+            batchMatrix.rows.splice(r, 1); renderBatchMatrix();
+        }, true);
+        remove.title = `删除箱规${r + 1}`; remove.setAttribute('aria-label', remove.title);
+        const actions = document.createElement('div'); actions.className = 'batch-matrix-row-actions';
+        actions.append(total, remove); operations.append(actions);
+    });
+    const foot = table.createTFoot().insertRow();
+    const label = foot.insertCell(); label.colSpan = 4; label.textContent = '地址合计（箱数 / 实重 / 体积）';
+    batchMatrix.addresses.forEach(() => {foot.insertCell().className = 'batch-matrix-address-total';});
+    foot.insertCell();
+    const addRow = table.tFoot.insertRow().insertCell();
+    addRow.colSpan = 5 + batchMatrix.addresses.length;
+    addRow.className = 'batch-matrix-add-row';
+    addRow.append(batchMatrixAction('＋ 添加箱规', addBatchMatrixRow));
+    container.append(table); updateBatchMatrix();
+}
+function updateBatchMatrix() {
+    const errors = [];
+    batchAddressCargo.length = 0;
+    const seen = new Set();
+    batchMatrix.addresses.forEach((address, c) => {
+        const specs = [];
+        if (!/^[A-Z0-9-]+$/.test(address) || seen.has(address)) errors.push(`地址${c + 1}仓码无效或重复`);
+        seen.add(address);
+        const postal = Object.values(addressByCountry).map(map => map[address]).find(Boolean);
+        document.querySelectorAll('.batch-matrix-postcode')[c].textContent = postal ? `邮编 ${postal}` : address ? '未识别，请核对仓码' : '填写仓码';
+        batchMatrix.rows.forEach((row, r) => {
+            const values = row.values.map(Number), raw = row.quantities[c], q = raw === '' ? 0 : Number(raw);
+            const active = row.values.some(v => v !== '') || row.quantities.some(v => v !== '');
+            const validSpec = values.every(v => Number.isFinite(v) && v > 0);
+            if (active && !validSpec) errors.push(`箱规${r + 1}重量或尺寸无效`);
+            if (!Number.isInteger(q) || q < 0) errors.push(`箱规${r + 1}地址${c + 1}箱数无效`);
+            if (validSpec && Number.isInteger(q) && q > 0) specs.push({weight:values[0],length:values[1],width:values[2],height:values[3],quantity:q});
+        });
+        batchAddressCargo.push({address, specs, valid:true});
+        const total = summarizeBatchCargo(specs, 'Sea truck');
+        document.querySelectorAll('.batch-matrix-address-total')[c].textContent = `${total.quantity}箱 / ${total.totalWeight}kg / ${total.totalVolume}cbm`;
+    });
+    document.querySelectorAll('.batch-matrix-row-total').forEach((cell, r) => {
+        cell.textContent = batchMatrix.rows[r].quantities.reduce((sum, q) => sum + (Number(q) || 0), 0) + '箱';
+    });
+    const table = document.querySelector('.batch-matrix-table');
+    table.querySelectorAll('thead input').forEach((input, c) => input.classList.toggle('is-invalid', (batchMatrix.validationRequested || batchMatrix.addresses[c] !== '') && (!/^[A-Z0-9-]+$/.test(batchMatrix.addresses[c]) || batchMatrix.addresses.indexOf(batchMatrix.addresses[c]) !== c)));
+    table.querySelectorAll('tbody tr').forEach((tr,r) => tr.querySelectorAll('input').forEach((input,c) => {
+        const row = batchMatrix.rows[r], active = row.values.some(v => v !== '') || row.quantities.some(v => v !== '');
+        const n = Number(input.value);
+        input.classList.toggle('is-invalid', c < 4 ? active && (batchMatrix.validationRequested || input.value !== '') && (!Number.isFinite(n) || n <= 0) : !Number.isInteger(n) || n < 0);
+    }));
+    if (!batchAddressCargo.some(item => item.specs.length)) errors.push('请录入箱规并分配箱数');
+    batchAddressCargo.forEach(item => item.valid = errors.length === 0);
+    const status = document.getElementById('batch-matrix-status');
+    status.textContent = errors.length ? (batchMatrix.validationRequested ? [...new Set(errors)].join('；') : '填写仓码和箱规，再按地址分配箱数；空白箱数按 0。') : '分配已就绪，可生成报价';
+    status.classList.toggle('text-danger', batchMatrix.validationRequested && errors.length > 0);
+    if (batchQuoteData.results.length) {
+        if (!errors.length) generateBatchQuote();
+        else { batchQuoteData.results = []; document.getElementById('batch-quote-tables-container').style.display = 'none'; }
+    }
+}
+function pasteBatchMatrix() {
+    const lines = document.getElementById('batch-matrix-paste').value.trim().split(/\r?\n/).map(line => line.split('\t').map(cell => cell.trim()));
+    if (lines.length < 2 || lines[0].length < 5 || lines.some(row => row.length !== lines[0].length)) return showToast('请粘贴含表头的完整 Excel 分配表，各行列数需一致', 'warning');
+    batchMatrix.addresses = lines[0].slice(4).map(value => value.toUpperCase());
+    batchMatrix.rows = lines.slice(1).map(row => ({values:row.slice(0,4), quantities:row.slice(4)}));
+    renderBatchMatrix();
+}
+
+function summarizeBatchCargo(specs, channel) {
+    const minimum = channel.includes('express') && channel !== 'Express' ? (channel.includes('Air') ? 10 : 12) : 0;
+    const divisor = channel === 'Express' ? 5000 : 6000;
+    let quantity = 0, totalWeight = new Decimal(0), totalVolume = new Decimal(0);
+    let actual = new Decimal(0), billingVolume = new Decimal(0), expressVolume = new Decimal(0), totalBoxVolume = new Decimal(0);
+    for (const spec of specs) {
+        const q = new Decimal(spec.quantity), w = new Decimal(spec.weight);
+        const volume = new Decimal(spec.length).mul(spec.width).mul(spec.height);
+        quantity += spec.quantity;
+        totalWeight = totalWeight.add(w.mul(q));
+        totalVolume = totalVolume.add(volume.mul(q).div(1000000).mul(100).ceil().div(100));
+        totalBoxVolume = totalBoxVolume.add(volume.mul(q));
+        actual = actual.add(Decimal.max(w, minimum).mul(q));
+        // 与箱规计算器一致：累计体积后只除一次，避免循环小数在整数边界多进一公斤。
+        billingVolume = billingVolume.add(Decimal.max(volume, divisor * minimum).mul(q));
+        expressVolume = expressVolume.add(Decimal.max(w.mul(divisor), volume).mul(q));
+    }
+    return {quantity, totalWeight, totalVolume, dimensionWeight: totalBoxVolume.div(divisor),
+        chargeWeight: (channel === 'Express' ? expressVolume : Decimal.max(actual.mul(divisor), billingVolume)).div(divisor).ceil()};
+}
+
+function prepareBatchMultiSpec() {
+    if (!batchAddressCargo.length || batchAddressCargo.some(item => !item.valid)) {
+        batchMatrix.validationRequested = true;
+        updateBatchMatrix();
+        showToast('请检查标红的仓码、箱规与分配数量', 'warning');
+        return false;
+    }
+    const all = batchAddressCargo.flatMap(item => item.specs);
+    const totals = summarizeBatchCargo(all, 'Sea truck');
+    batchQuoteData.addressDistribution = batchAddressCargo.filter(item => item.specs.length).map(item => ({address: item.address,
+        quantity: item.specs.reduce((sum, spec) => sum + spec.quantity, 0), specs: item.specs.map(spec => ({...spec}))}));
+    batchQuoteData.boxSpec = {totalQuantity: totals.quantity, weight: totals.totalWeight.div(totals.quantity).toNumber(),
+        volume: totals.totalVolume.div(totals.quantity).toNumber()};
+    return true;
+}
+
 function parseBatchBoxSpec() {
     let input = document.getElementById('batch-box-spec').value.trim();
     if (!input) {
@@ -3043,6 +3286,7 @@ function getAddressDisplayContent(address, postcode, channel) {
  * 生成批量报价
  */
 function generateBatchQuote() {
+    if (batchUsesMultiSpec() && !prepareBatchMultiSpec()) return;
     if (!batchQuoteData.boxSpec) {
         showToast('请先输入箱规信息');
         return;
@@ -3091,9 +3335,7 @@ function generateBatchQuote() {
     // 生成每个地址和每个渠道的报价
     const results = [];
     batchQuoteData.addressDistribution.forEach(item => {
-        const totalWeight = new Decimal(batchQuoteData.boxSpec.weight).mul(new Decimal(item.quantity));
-        const totalVolume = new Decimal(batchQuoteData.boxSpec.volume).mul(new Decimal(item.quantity));
-        const chargeWeight = Decimal.max(totalWeight, totalVolume.mul(new Decimal(1000000)).div(new Decimal(6000))).ceil();
+        const specs = item.specs || [{...batchQuoteData.boxSpec, quantity: item.quantity}];
         const profit = new Decimal(document.getElementById('batch-profit').value || 0);
 
         // 遍历所有国家查找匹配
@@ -3110,6 +3352,7 @@ function generateBatchQuote() {
         
         // 为每个选中的渠道生成报价
         selectedChannels.forEach(channel => {
+            const {totalWeight, totalVolume, chargeWeight, dimensionWeight} = summarizeBatchCargo(specs, channel);
             // 计算成本
             let unitCostRMB;
             
@@ -3117,7 +3360,7 @@ function generateBatchQuote() {
             if (channel === 'Sea express' || channel === 'Fast sea express' || channel === 'Air express' || channel === 'ZIM sea express') {
                 const shippingRegion = document.getElementById('batch-shipping-region').value;
                 const withBattery = false; // 默认不带电池
-                unitCostRMB = showCost(shippingRegion, matchedCountry, channel, postcode, totalWeight, withBattery) || 0;
+                unitCostRMB = showCost(shippingRegion, matchedCountry, channel, postcode, chargeWeight, withBattery) || 0;
             } else if (seaTruckPrice[item.address + (channel === 'Fast sea truck' ? ' Fast' : '')] !== undefined) {
                 unitCostRMB = seaTruckPrice[item.address + (channel === 'Fast sea truck' ? ' Fast' : '')];
             } else {
@@ -3136,8 +3379,10 @@ function generateBatchQuote() {
             postcode: postcode,
                 channel: channel,
             quantity: item.quantity,
-            singleWeight: batchQuoteData.boxSpec.weight,
-            singleVolume: batchQuoteData.boxSpec.volume,
+            boxSpecs: specs.map(spec => ({...spec})),
+            dimensionWeight,
+            singleWeight: totalWeight.div(item.quantity).toNumber(),
+            singleVolume: totalVolume.div(item.quantity).toNumber(),
             totalWeight: totalWeight,
             totalVolume: totalVolume,
             chargeWeight: chargeWeight,
@@ -3788,10 +4033,10 @@ function exportExcel() {
         
         items.forEach(item => {
             const boxSpec = batchQuoteData.boxSpec;
-            const size = `${boxSpec.length}*${boxSpec.width}*${boxSpec.height}`;
-            const singleWeight = boxSpec.weight; // 单箱实重
+            const size = item.boxSpecs.map(spec => `${spec.quantity}ctns ${spec.length}*${spec.width}*${spec.height}cm ${spec.weight}kg`).join('\n');
+            const singleWeight = item.boxSpecs.map(spec => spec.weight).join(' / '); // 各箱规单件实重
             const totalVolume = new Decimal(item.totalVolume).mul(100).ceil().div(100); // 总体积
-            const volumeWeight = new Decimal(item.totalVolume).mul(new Decimal(1000000)).div(new Decimal(6000)).ceil(); // 总材积重
+            const volumeWeight = new Decimal(item.dimensionWeight); // 渠道对应的材积重
             const actualWeight = new Decimal(item.totalWeight).ceil(); // 总实重
             const chargeableWeight = new Decimal(item.chargeWeight).ceil(); // 总计费重
             const unitPrice = new Decimal(item.unitPrice).toFixed(2); // 报价(USD)
@@ -3984,7 +4229,11 @@ function getExportSummary() {
 function clearBatchQuote() {
     document.getElementById('batch-box-spec').value = '';
     document.getElementById('batch-address-distribution').value = '';
-    document.getElementById('batch-quote-tbody').innerHTML = '';
+    batchAddressCargo.length = 0;
+    batchMatrix.validationRequested = false;
+    batchMatrix.addresses = ['', ''];
+    batchMatrix.rows = [{values: ['', '', '', ''], quantities: ['', '']}];
+    if (batchUsesMultiSpec()) renderBatchMatrix();
     
     batchQuoteData = {
         boxSpec: null,
@@ -4016,6 +4265,17 @@ function clearBatchQuote() {
 document.addEventListener('DOMContentLoaded', function() {
     // 添加渠道选择事件监听器
     addChannelSelectionListeners();
+    const refreshMultiQuote = () => {
+        if (batchUsesMultiSpec() && batchQuoteData.results.length) {
+            if (batchAddressCargo.length && batchAddressCargo.every(item => item.valid) && getSelectedChannels().length) generateBatchQuote();
+            else {
+                batchQuoteData.results = [];
+                document.getElementById('batch-quote-tables-container').style.display = 'none';
+            }
+        }
+    };
+    document.getElementById('batch-profit').addEventListener('input', refreshMultiQuote);
+    document.querySelectorAll('#batch-quote input[type="checkbox"][value], #batch-shipping-region').forEach(input => input.addEventListener('change', refreshMultiQuote));
 });
 
 /**

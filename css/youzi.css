@@ -523,6 +523,63 @@ button[data-bs-toggle="collapse"][data-bs-target="#summaryCollapse"]:not(.active
   font-size: 0.875rem;
 }
 
+#batch-multi-editor .batch-recognition-bar { display: flex; align-items: flex-start; gap: 8px; max-width: 920px; }
+#batch-multi-editor .batch-recognition-bar textarea { margin: 0; min-height: 38px; padding: 8px 12px; font-size: 14px; line-height: 20px; resize: vertical; }
+#batch-multi-editor .batch-recognition-bar .btn { flex-shrink: 0; height: 38px; padding: 6px 14px; box-shadow: none; }
+.batch-matrix-scroll { width: fit-content; max-width: 100%; max-height: 460px; overflow: auto; border: 1px solid #dfe6eb; border-radius: 8px; background: #fff; }
+#batch-multi-editor .batch-matrix-table { min-width: 0; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+#batch-multi-editor .batch-matrix-table th, #batch-multi-editor .batch-matrix-table td { box-sizing: border-box; min-width: 0; padding: 8px; background: #fff; vertical-align: middle; font-size: 13px; border-color: #e5e9ee; }
+#batch-multi-editor .batch-matrix-table thead th { position: sticky; top: 0; z-index: 3; background: #f3f5f7; color: #526071; font-weight: 500; }
+#batch-multi-editor .batch-matrix-table th:nth-child(-n+4), #batch-multi-editor .batch-matrix-table tbody td:nth-child(-n+4) { position: sticky; z-index: 2; }
+#batch-multi-editor .batch-matrix-table th:nth-child(1), #batch-multi-editor .batch-matrix-table tbody td:nth-child(1) { left: 0; }
+#batch-multi-editor .batch-matrix-table th:nth-child(2), #batch-multi-editor .batch-matrix-table tbody td:nth-child(2) { left: 100px; }
+#batch-multi-editor .batch-matrix-table th:nth-child(3), #batch-multi-editor .batch-matrix-table tbody td:nth-child(3) { left: 200px; }
+#batch-multi-editor .batch-matrix-table th:nth-child(4), #batch-multi-editor .batch-matrix-table tbody td:nth-child(4) { left: 300px; }
+#batch-multi-editor .batch-matrix-table thead th:nth-child(-n+4) { z-index: 4; }
+#batch-multi-editor .batch-matrix-table tfoot td { background: #f7f8fa; color: #697586; font-size: 12px; white-space: normal; }
+#batch-multi-editor .batch-matrix-table input { width: 100%; min-width: 0; height: 32px; padding: 4px 6px; text-align: center; font-size: 14px; border-radius: 5px; box-shadow: none; }
+#batch-multi-editor .batch-matrix-table input:focus { border-color: #7da8cb; box-shadow: 0 0 0 2px #e6eff8; }
+#batch-multi-editor .batch-matrix-table .is-invalid { background-image: none; border-color: #d65b65; }
+#batch-multi-editor .batch-matrix-action { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; margin: 0 0 0 4px; border: 0; border-radius: 5px; background: transparent; color: #66778b; box-shadow: none; font-size: 18px; white-space: nowrap; }
+#batch-multi-editor .batch-matrix-action:hover { background: #e8eff6; color: #2563a6; }
+#batch-multi-editor .batch-matrix-action.btn-outline-danger:hover { background: #fceeee; color: #bd3d49; }
+#batch-multi-editor .batch-matrix-action:focus-visible { outline: 2px solid #2563eb; outline-offset: 1px; }
+.batch-matrix-address-heading, .batch-matrix-row-actions { display: flex; align-items: center; justify-content: space-between; }
+.batch-matrix-postcode { font-size: 12px; font-weight: 400; line-height: 18px; }
+#batch-multi-editor .batch-matrix-row-total { background: transparent; white-space: nowrap; }
+#batch-multi-editor .batch-matrix-add-row { text-align: left; }
+#batch-multi-editor .batch-matrix-add-row .batch-matrix-action { width: auto; padding: 2px 8px; margin: 0; font-size: 13px; }
+.summary-copy-section { margin: 12px 0; }
+.summary-copy-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-weight: 600;
+}
+.summary-copy-hint { font-size: 12px; font-weight: 400; color: #527b9c; }
+.summary-copy-content {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  margin-top: 8px;
+  padding: 12px 16px;
+  border: 1px solid #d5e2ef;
+  border-radius: 8px;
+  background: #f6f9fd;
+  color: #24364b;
+  font-size: inherit;
+  line-height: 1.7;
+  font-family: ui-monospace, Consolas, monospace;
+  text-align: left;
+  white-space: pre-wrap;
+  user-select: text;
+  cursor: pointer;
+}
+.summary-copy-content:hover { background: #edf4fc; border-color: #86add5; }
+.summary-copy-content:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+.summary-copy-content.is-copied { background: #eef8f3; border-color: #76b99a; }
+
 /* 箱规表格操作列样式 */
 .box-table-scroll {
   overflow-x: auto;
@@ -538,7 +595,8 @@ button[data-bs-toggle="collapse"][data-bs-target="#summaryCollapse"]:not(.active
 .box-spec-table .box-col-index { width: 56px; }
 .box-spec-table .box-col-quantity { width: 80px; }
 .box-spec-table .box-col-actions { width: 132px; }
-.box-spec-table .box-col-input { width: 11%; }
+.box-spec-table .box-col-dimension { width: 100px; }
+.box-spec-table .box-col-input { width: 110px; }
 
 .box-spec-table > thead > tr > th {
   width: auto;

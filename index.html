@@ -132,9 +132,10 @@
         <table class="table table-bordered box-spec-table">
           <colgroup>
             <col class="box-col-index">
-            <col span="4" class="box-col-input">
+            <col span="3" class="box-col-dimension">
+            <col class="box-col-input">
             <col class="box-col-quantity">
-            <col span="5" class="box-col-result">
+            <col span="6" class="box-col-result">
             <col class="box-col-actions">
           </colgroup>
           <thead>
@@ -150,6 +151,7 @@
               <th class="narrow-column">实重</th>
               <th class="narrow-column">材积重</th>
               <th class="narrow-column">周长</th>
+              <th class="narrow-column">单箱计费重</th>
               <th class="narrow-column">操作</th>
             </tr>
           </thead>
@@ -166,6 +168,7 @@
               <td class="result-cell">0 kg</td>
               <td class="result-cell">0 kg</td>
               <td class="result-cell">0 cm</td>
+              <td class="result-cell single-billing-weight">0 kg</td>
               <td class="button-cell">
                 <button type="button" class="btn btn-success btn-sm box-row-action" onclick="addRow()" title="新增行" aria-label="新增行"><i class="bi bi-plus" aria-hidden="true"></i></button>
                 <button type="button" class="btn btn-danger btn-sm box-row-action" onclick="deleteRow(event)" title="删除当前行" aria-label="删除当前行"><i class="bi bi-dash" aria-hidden="true"></i></button>
@@ -218,9 +221,18 @@
           </div>
           <div class="collapse" id="summaryCollapse">
             <div class="card card-body mt-2">
-              <p>计费重: <span id="summary-chargeweight">0</span> kg</p>
-              <p>总结：<span id="summary-desc">0ctns 0kg 0cbm</span></p>
-              <p>箱规: <span id="summary-size">[length]*[width]*[height]cm</span> </p>
+              <div class="summary-copy-section">
+                <div class="summary-copy-heading">计费重 <span class="summary-copy-hint" aria-live="polite">点击下方内容复制</span></div>
+                <button type="button" class="summary-copy-content" onclick="copySummaryContent('summary-chargeweight', this)" aria-label="点击复制计费重"><span id="summary-chargeweight">0</span> kg</button>
+              </div>
+              <div class="summary-copy-section">
+                <div class="summary-copy-heading">总结 <span class="summary-copy-hint" aria-live="polite">点击下方内容复制</span></div>
+                <button type="button" class="summary-copy-content" id="summary-desc" onclick="copySummaryContent(this.id, this)" aria-label="点击复制总结">0ctns 0kg 0cbm</button>
+              </div>
+              <div class="summary-copy-section">
+                <div class="summary-copy-heading">箱规 <span class="summary-copy-hint" aria-live="polite">点击下方内容复制</span></div>
+                <button type="button" class="summary-copy-content" id="summary-size" onclick="copySummaryContent(this.id, this)" aria-label="点击复制全部箱规">[length]*[width]*[height]cm</button>
+              </div>
             </div>
           </div>
         </div>
@@ -584,6 +596,24 @@
                     </div>
                   </div>
 
+                  <div class="mb-3">
+                    <label class="form-check"><input id="batch-multi-spec" type="checkbox" class="form-check-input" onchange="toggleBatchMultiSpec()"> 多箱规 × 地址分配表</label>
+                    <div id="batch-multi-editor" hidden>
+                      <label for="batch-matrix-recognition" class="form-label mt-2 mb-1">箱规识别</label>
+                      <div class="batch-recognition-bar">
+                        <textarea id="batch-matrix-recognition" class="form-control" rows="1" placeholder="粘贴箱规，如 45*45*50cm 10kg；多项用换行或 | 分隔" oninput="this.style.height='auto';this.style.height=Math.min(this.scrollHeight,160)+'px'"></textarea>
+                        <button type="button" class="btn btn-primary btn-sm" onclick="recognizeBatchMatrixSpecs()">识别追加</button>
+                      </div>
+                      <div class="form-text mb-3">识别尺寸和重量，箱数在表格中按地址分配；也支持 Excel 三列或五列。</div>
+                      <div id="batch-matrix-container" class="batch-matrix-scroll"></div>
+                      <div id="batch-matrix-status" class="form-text" role="status"></div>
+                      <details class="mt-2"><summary>从 Excel 整块粘贴</summary>
+                        <p class="form-text">列顺序：重量、长、宽、高、各地址箱数；首行填写表头与真实仓码。先粘贴到下方检查，再点击替换分配表。</p>
+                        <textarea id="batch-matrix-paste" class="form-control" rows="4" aria-label="Excel 分配表粘贴预览" placeholder="重量&#9;长&#9;宽&#9;高&#9;RDU4&#9;AVP1"></textarea>
+                        <button type="button" class="btn btn-outline-primary btn-sm mt-2" onclick="pasteBatchMatrix()">用粘贴内容替换分配表</button>
+                      </details>
+                    </div>
+                  </div>
                   <!-- 箱规输入 -->
                   <div class="mb-3">
                     <label for="batch-box-spec" class="form-label">箱规信息</label>

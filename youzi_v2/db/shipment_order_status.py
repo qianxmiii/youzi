@@ -55,6 +55,7 @@ CARRIER_TRACKING_SYNC_STATUSES: frozenset[str] = frozenset(
 DELIVERED_STATUSES: frozenset[str] = frozenset(
     {STATUS_DELIVERED, LEGACY_DELIVERED}
 )
+DPS_ROUTE_SYNC_EXCLUDED_STATUSES = DELIVERED_STATUSES | {STATUS_CANCELLED}
 
 WORKSPACE_PREPORT = "preport"
 WORKSPACE_TRANSIT = "transit"
@@ -156,11 +157,13 @@ def workspace_status_filter_sql(
     workspace: str | None,
     *,
     alias: str = "s",
+    include_cancelled: bool = True,
 ) -> tuple[str, list[Any]]:
     """未指定 status_code 时，按工作台限制可见范围。"""
     ws = validate_workspace(workspace)
     if ws == WORKSPACE_PREPORT:
-        return _status_in_sql(PRE_PORT_STATUSES, alias)
+        codes = PRE_PORT_STATUSES if include_cancelled else PRE_PORT_STATUSES - {STATUS_CANCELLED}
+        return _status_in_sql(codes, alias)
     if ws == WORKSPACE_TRANSIT:
         return _status_in_sql(TRANSIT_WORKSPACE_STATUSES, alias)
     return "", []

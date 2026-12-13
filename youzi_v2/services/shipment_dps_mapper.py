@@ -126,7 +126,7 @@ def map_dps_payment_status(value: Any) -> str | None:
     if value is None or str(value).strip() == "":
         return None
     try:
-        n = int(float(str(value).strip()))
+        n = float(str(value).strip())
     except (TypeError, ValueError):
         return None
     if n == 1:

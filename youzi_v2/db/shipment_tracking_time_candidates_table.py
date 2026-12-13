@@ -5,6 +5,23 @@ from __future__ import annotations
 import sqlite3
 
 TABLE_NAME = "shipment_tracking_time_candidates"
+SOURCE_CARRIER_DELIVERY = "carrier_delivery_date"
+
+
+def same_tracking_timestamp_sql(left: str, right: str) -> str:
+    return (
+        f"COALESCE(datetime(REPLACE(TRIM({left}), '/', '-')) = "
+        f"datetime(REPLACE(TRIM({right}), '/', '-')), 0)"
+    )
+
+
+# 签收时间审批的推荐值已生效时，不再计入待审批。
+PENDING_REVIEW_SQL = (
+    "c.review_status = 'pending_review' "
+    f"AND NOT (c.field_name = 'signed_time' AND c.recommended_source != '{SOURCE_CARRIER_DELIVERY}' AND "
+    f"{same_tracking_timestamp_sql('c.candidate_value', 's.delivered_time')})"
+)
+
 
 _CREATE_SQL = f"""
 CREATE TABLE {TABLE_NAME} (

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+from math import isfinite
 import threading
+from ..db.datetime_util import now_str
+from .sync_coordination import runtime
 from .sync_coordination import serialized_sync
 from pathlib import Path
 from typing import Any, Callable
@@ -11,8 +14,8 @@ from ..db.code_tables_repository import CodeTablesRepository
 from ..db.shipment_order_status import PREPORT_DPS_REFRESH_STATUSES
 from ..db.shipment_sla import SLA_DELIVERED_ROUTE_STATUS
 from ..db.shipments_repository import ShipmentsRepository
-from .bills_of_lading import record_customs_nodes
-from .shipment_dps_mapper import dps_row_route_info, dps_row_to_shipment
+from .bills_of_lading import record_bill_route_nodes
+from .shipment_dps_mapper import dps_row_route_info, dps_row_to_shipment, extract_dps_money, map_dps_payment_status
 from .shipment_dps_sync_fields import filter_dps_payload, get_dps_sync_fields_config
 from .shipment_dps_sync_schedule import should_run_scheduled_dps_sync
 from .shipment_dps_sync_settings import (
@@ -62,8 +65,12 @@ def _maybe_backfill_payment_status(
     is_new: bool,
 ) -> dict[str, Any]:
     """DPS 付款状态：空值回填；本地未付款时允许升为已付款；本地已付款不覆盖。"""
+    if filtered.get("receivable_cny") is not None and not isfinite(filtered["receivable_cny"]):
+        filtered.pop("receivable_cny")
     if is_new or existing is None:
         return filtered
+    # 即使更换同步白名单，也不能将已付款降级。
+    filtered.pop("payment_status", None)
     dps_ps = (payload.get("payment_status") or "").strip().upper()
     if dps_ps not in ("PAID", "UNPAID"):
         return filtered
@@ -149,8 +156,13 @@ def _upsert_dps_rows(
                 filtered['commerce_marks']=json.dumps(marks,ensure_ascii=False)
             before_id = None if is_new else existing["id"]
             result_row, was_created = shipments_repo.upsert_by_shipment_no(filtered)
+            ctx = runtime.get()
+            if (ctx and ctx.step["key"] in ("pickup", "warehoused", "transit")
+                    and payload.get("payment_status") == "UNPAID"
+                    and filtered.get("receivable_cny") is not None):
+                ctx.step.setdefault("paymentCovered", []).append(result_row["id"])
             if isinstance(row.get("params"), dict):
-                record_customs_nodes(database, shipment_no, [dps_row_route_info(row["params"])])
+                record_bill_route_nodes(database, shipment_no, [dps_row_route_info(row["params"])])
             if was_created:
                 created += 1
             elif before_id and result_row.get("updatedTime") == existing.get(
@@ -205,6 +217,83 @@ def _upsert_dps_rows(
 
 def _chunk_shipment_nos(shipment_nos: list[str], size: int) -> list[list[str]]:
     return [shipment_nos[i : i + size] for i in range(0, len(shipment_nos), size)]
+
+
+_UNPAID_SQL = """
+    UPPER(TRIM(COALESCE(payment_status, ''))) IN ('', 'UNPAID')
+    AND UPPER(TRIM(COALESCE(status_code, ''))) NOT IN ('4', 'CANCELLED', 'CANCELED', '已取消')
+    AND TRIM(shipment_no) <> ''
+"""
+
+
+@serialized_sync
+def sync_unpaid_shipments(shipments_repo: ShipmentsRepository, config_path: Path, *,
+                          log: LogFn | None = None) -> dict[str, Any]:
+    """跨日期补查未付款，按批次提交并续跑。只写财务字段，不走整票 upsert。"""
+    db = shipments_repo._database
+    ctx = runtime.get()
+    step = ctx.step if ctx else {}
+    covered = getattr(ctx, "payment_covered", set())
+    with db.lock:
+        eligible = dict(db.conn.execute(
+            f"SELECT id, shipment_no FROM shipments WHERE {_UNPAID_SQL} ORDER BY shipment_no"
+        ).fetchall())
+    candidates = step.setdefault("candidates", [sid for sid in eligible if sid not in covered])
+    done = set(step.get("completed", []))
+    done.update(sid for sid in candidates if sid not in eligible or sid in covered)
+    pending = {eligible[sid]: sid for sid in candidates if sid not in done}
+    stats = dict(total=len(pending), covered=len(covered.intersection(eligible)), updated=0,
+                 paid=0, unchanged=0, failed=0, notFound=0, invalid=0)
+    step["completed"] = sorted(done)
+    if ctx:
+        ctx.save()
+    for chunk in _chunk_shipment_nos(list(pending), _BY_ORDER_CHUNK_SIZE):
+        parsed, error = query_shipments_by_order(chunk, config_path)
+        if error or not parsed:
+            return {**stats, "error": "付款查询失败，请继续本轮同步"}
+        returned = {}
+        for row in parsed.get("rows") or []:
+            if isinstance(row, dict):
+                sn = shipment_odd(row)
+                if sn in chunk:
+                    # 返回重复单号时无法确认唯一财务记录。
+                    returned[sn] = None if sn in returned else row
+        with db.lock, db.conn:
+            for sn in chunk:
+                sid = pending[sn]
+                row = returned.get(sn)
+                if sn not in returned:
+                    stats["notFound"] += 1
+                    continue
+                if not row:
+                    stats["failed"] += 1
+                    continue
+                params = row.get("params") if isinstance(row.get("params"), dict) else {}
+                amount = extract_dps_money(row, params, "receivable")
+                if amount is not None and not isfinite(amount):
+                    amount = None
+                status = map_dps_payment_status(row.get("clientVerifyStatus"))
+                if not status:
+                    stats["invalid"] += 1
+                    continue
+                cur = db.conn.execute(f"""
+                    UPDATE shipments SET payment_status = ?, receivable_cny = COALESCE(?, receivable_cny),
+                        updated_time = ?
+                    WHERE id = ? AND shipment_no = ? AND {_UNPAID_SQL}
+                      AND (payment_status IS NOT ? OR (? IS NOT NULL AND receivable_cny IS NOT ?))
+                """, (status, amount, now_str(), sid, sn, status, amount, amount))
+                if cur.rowcount:
+                    stats["updated"] += 1
+                    stats["paid"] += int(status == "PAID")
+                else:
+                    stats["unchanged"] += 1
+                done.add(sid)
+        step["completed"] = sorted(done)
+        if ctx:
+            ctx.save()
+        if log:
+            log(f"付款核对：已处理 {len(done)} / {len(candidates)}")
+    return stats
 
 
 @serialized_sync

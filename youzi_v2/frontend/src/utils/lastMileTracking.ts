@@ -90,7 +90,7 @@ export function hasLastMileTracking(trackingNumber: string | null | undefined): 
   return Boolean(normalizeLastMileTrackingNumber(trackingNumber))
 }
 
-/** 转单号前缀 → 尾程承运商（业务规则：8=FedEx，1Z=UPS，15=DPD，C=CWE，0=DHL） */
+/** 转单号前缀 → 尾程承运商（3 或 8=FedEx，1Z=UPS，15=DPD，C=CWE，0=DHL） */
 export function detectCarrierByTrackingPrefix(
   trackingNumber: string,
 ): LastMileCarrier | null {
@@ -100,7 +100,7 @@ export function detectCarrierByTrackingPrefix(
   if (/^15/.test(tn)) return 'dpd'
   if (/^C/.test(tn)) return 'conwest'
   if (/^0/.test(tn)) return 'dhl'
-  if (/^8/.test(tn)) return 'fedex'
+  if (/^[38]/.test(tn)) return 'fedex'
   return null
 }
 
@@ -291,20 +291,6 @@ export function resolveLastMileTracking(shipment: {
   }
 }
 
-export function formatLastMileTooltip(shipment: {
-  trackingNumber?: string | null
-  expressCode?: string | null
-  carrierId?: string | null
-  carrierCode?: string | null
-  latestCarrierDesc?: string | null
-  ctns?: number | null
-  trackingNumbers?: string[] | null
-}): string | null {
-  const info = resolveLastMileTracking(shipment)
-  if (!info) return null
-  const code = (shipment.expressCode || '').trim()
-  if (code) {
-    return `${info.number} · 指定 ${code} → ${info.carrierLabel}`
-  }
-  return `${info.number} · ${info.carrierLabel}`
+export function formatLastMileTooltip(info: LastMileTrackingInfo): string {
+  return info.carrier === 'unknown' ? info.number : `${info.carrierLabel} ${info.number}`
 }

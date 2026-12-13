@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useWorkspaceRefresh } from '@/composables/useWorkspaceRefresh'
 import { carrierVisible } from '@/composables/useCarrierPrivacy'
 import {
   NButton,
@@ -464,6 +465,7 @@ function switchAttentionView(view: 'transport' | 'manual') {
 
 function applyRouteQuery() {
   const q = route.query
+  if (typeof q.shipmentNo === 'string') search.value = q.shipmentNo
   const ts =
     typeof q.timelinessStatus === 'string'
       ? q.timelinessStatus
@@ -1164,11 +1166,12 @@ onMounted(() => {
       /* 异常类型标签可选 */
     })
 })
+useWorkspaceRefresh(() => { void load(); void loadSummary() })
 </script>
 
 <template>
   <div class="flex h-full min-h-0 w-full flex-col gap-2">
-    <header class="sla-exceptions-header flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2">
+    <header class="sla-exceptions-header flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1">
       <h1 class="page-h2 shrink-0 whitespace-nowrap">异常跟踪</h1>
       <NTabs
         v-model:value="selectedAttentionTab"
@@ -1346,7 +1349,7 @@ onMounted(() => {
 
 <style scoped>
 .risk-tabs {
-  width: min(100%, 34rem);
+  width: min(100%, 32rem);
   min-width: 0;
 }
 
@@ -1357,7 +1360,7 @@ onMounted(() => {
 }
 
 .risk-tabs :deep(.n-tabs-tab) {
-  min-height: 30px;
+  min-height: 28px;
 }
 
 .risk-tabs :deep(.n-tabs-tab:focus-visible) {
@@ -1403,7 +1406,7 @@ onMounted(() => {
   container-type: inline-size;
 }
 
-@container (max-width: 53rem) {
+@container (max-width: 51rem) {
   .risk-tabs { order: 1; width: 100%; }
 }
 

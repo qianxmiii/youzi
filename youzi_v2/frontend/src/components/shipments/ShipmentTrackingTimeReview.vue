@@ -9,7 +9,7 @@ import {
 } from '@/api/shipments'
 import type { Shipment } from '@/types/shipment'
 import type { TrackingTimeCandidate, TrackingTimeReviewAction } from '@/types/trackingTimeWriteback'
-import { formatSignedTimeReviewQuestion } from '@/types/trackingTimeWriteback'
+import { CARRIER_DELIVERY_SOURCE, formatSignedTimeReviewQuestion } from '@/types/trackingTimeWriteback'
 import { formatAbsoluteDateTime } from '@/utils/formatDateTime'
 
 const props = defineProps<{
@@ -32,9 +32,10 @@ const pendingSigned = computed(() =>
     (item) => item.fieldName === 'signed_time' && item.reviewStatus === 'pending_review',
   ),
 )
+const carrierEvidence = computed(() => pendingSigned.value?.recommendedSource === CARRIER_DELIVERY_SOURCE)
 
 const reviewQuestion = computed(() =>
-  pendingSigned.value
+  pendingSigned.value && !carrierEvidence.value
     ? formatSignedTimeReviewQuestion(pendingSigned.value.candidateValue)
     : '',
 )
@@ -42,6 +43,7 @@ const reviewQuestion = computed(() =>
 function formatTime(value: string | null | undefined) {
   const text = (value || '').trim()
   if (!text) return '—'
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text
   return formatAbsoluteDateTime(text) || text
 }
 
@@ -63,6 +65,7 @@ async function review(action: TrackingTimeReviewAction, manualValue?: string) {
     await reviewTrackingTimeCandidate(item.id, { action, manualValue })
     const labels: Record<string, string> = {
       use_expected_delivery: '已采用预计送仓时间',
+      approve: '已采用承运商签收日期',
       use_signed_track: '已采用签收节点时间',
       manual: '已写入手动签收时间',
       reject: '已暂不处理',
@@ -107,17 +110,17 @@ watch(
         <AlertTriangle class="tracking-time-review__icon" aria-hidden="true" />
         <div>
           <h3 class="tracking-time-review__title">签收时间待确认</h3>
-          <p class="tracking-time-review__question">{{ reviewQuestion }}</p>
+          <p v-if="reviewQuestion" class="tracking-time-review__question">{{ reviewQuestion }}</p>
           <p class="tracking-time-review__reason">{{ pendingSigned.reviewReason }}</p>
         </div>
       </div>
       <dl class="tracking-time-review__meta">
         <div>
-          <dt>推荐（预计送仓）</dt>
+          <dt>{{ carrierEvidence ? '承运商签收' : '推荐（预计送仓）' }}</dt>
           <dd>{{ formatTime(pendingSigned.candidateValue) }}</dd>
         </div>
-        <div>
-          <dt>对照（签收节点）</dt>
+        <div v-if="pendingSigned.compareValue">
+          <dt>{{ carrierEvidence ? '另一条签收记录' : '对照（签收节点）' }}</dt>
           <dd>{{ formatTime(pendingSigned.compareValue) }}</dd>
         </div>
         <div>
@@ -125,11 +128,11 @@ watch(
           <dd>{{ formatTime(shipment.deliveredTime) }}</dd>
         </div>
         <div class="tracking-time-review__source">
-          <dt>预计送仓轨迹</dt>
+          <dt>{{ carrierEvidence ? '承运商原文' : '预计送仓轨迹' }}</dt>
           <dd>{{ pendingSigned.sourceTrackDesc || '—' }}</dd>
         </div>
-        <div class="tracking-time-review__source">
-          <dt>签收轨迹</dt>
+        <div v-if="pendingSigned.compareSourceTrackDesc" class="tracking-time-review__source">
+          <dt>{{ carrierEvidence ? '另一条承运商原文' : '签收轨迹' }}</dt>
           <dd>{{ pendingSigned.compareSourceTrackDesc || '—' }}</dd>
         </div>
       </dl>
@@ -139,12 +142,12 @@ watch(
             type="primary"
             size="small"
             :loading="reviewing"
-            @click="review('use_expected_delivery')"
+            @click="review(carrierEvidence ? 'approve' : 'use_expected_delivery')"
           >
-            采用预计送仓
+            {{ carrierEvidence ? '采用承运商日期' : '采用预计送仓' }}
           </NButton>
-          <NButton size="small" :loading="reviewing" @click="review('use_signed_track')">
-            使用签收节点
+          <NButton v-if="pendingSigned.compareValue" size="small" :loading="reviewing" @click="review('use_signed_track')">
+            {{ carrierEvidence ? '采用对照日期' : '使用签收节点' }}
           </NButton>
           <NButton size="small" :loading="reviewing" @click="manualOpen = !manualOpen">
             手动填写

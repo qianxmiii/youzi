@@ -14,7 +14,7 @@ import {
   useMessage,
   type DataTableColumns,
 } from 'naive-ui'
-import { Package } from 'lucide-vue-next'
+import { ChevronDown, Package } from 'lucide-vue-next'
 import { computed, h, onMounted, ref, watch } from 'vue'
 import { formatGroupNoDisplay } from '@/utils/shipmentGroup'
 import { useRoute, useRouter } from 'vue-router'
@@ -72,6 +72,7 @@ const search = ref('')
 type ListFilter = 'all' | 'hasRule' | 'pending' | 'archived'
 const listFilter = ref<ListFilter>('all')
 const selectedId = ref<string | null>(null)
+const rulesOpen = ref(false)
 const detail = ref<ShipmentGroupDetail | null>(null)
 const notifications = ref<ShipmentGroupNotification[]>([])
 const memberShipments = ref<Shipment[]>([])
@@ -588,6 +589,7 @@ watch(listFilter, () => {
 })
 
 watch(selectedId, (id) => {
+  rulesOpen.value = false
   if (id) void loadDetail(id)
   else {
     detail.value = null
@@ -617,12 +619,10 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 flex-col gap-3">
-    <div class="shrink-0 flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h2 class="page-h2">运单分组</h2>
-        <p class="page-subtitle">共 {{ total }} 个分组 · 签收期限与到港催款提醒</p>
-      </div>
+  <div class="flex h-full min-h-0 flex-col gap-2">
+    <div class="flex shrink-0 items-center gap-3">
+      <h2 class="page-h2">运单分组</h2>
+      <span class="text-sm text-[var(--color-muted)]">共 {{ total }} 个分组</span>
     </div>
 
     <div class="panel flex min-h-0 flex-1 overflow-hidden p-0">
@@ -787,10 +787,17 @@ onMounted(async () => {
                 </div>
               </div>
 
-              <div class="shipment-group-rules-panel">
-                <div class="shipment-group-rules-panel__head">
-                  <span class="shipment-group-rules-panel__title">组规则</span>
+              <div class="shipment-group-rules-panel" :style="rulesOpen ? undefined : { marginTop: '8px', padding: '8px 12px' }">
+                <div class="shipment-group-rules-panel__head" :style="rulesOpen ? undefined : { marginBottom: 0 }">
+                  <button type="button" class="flex flex-1 cursor-pointer items-center gap-2"
+                    :aria-expanded="rulesOpen" @click="rulesOpen = !rulesOpen">
+                    <ChevronDown :size="15" :class="{ '-rotate-90': !rulesOpen }" />
+                    <span class="shipment-group-rules-panel__title">组规则</span>
+                    <span class="text-xs text-[var(--color-muted)]">已启用 {{ enabledRuleTypes.length }} 项</span>
+                    <span v-if="rulesDirty" class="text-xs text-[var(--color-accent-text)]">未保存</span>
+                  </button>
                   <NButton
+                    v-if="rulesOpen || rulesDirty"
                     size="tiny"
                     type="primary"
                     :loading="savingRules"
@@ -800,7 +807,7 @@ onMounted(async () => {
                     保存规则
                   </NButton>
                 </div>
-                <div class="shipment-group-rules-panel__body">
+                <div v-show="rulesOpen" class="shipment-group-rules-panel__body">
                   <div
                     v-for="opt in SHIPMENT_GROUP_RULE_OPTIONS"
                     :key="opt.value"

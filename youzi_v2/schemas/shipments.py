@@ -14,7 +14,7 @@ class ShipmentExportColumnIn(BaseModel):
     label: str = Field(default="", max_length=100)
     locked: bool | None = None
     linkedTo: str | None = Field(default=None, max_length=80)
-    format: Literal["country_name", "country_code", "date_long", "date_short"] | None = None
+    format: Literal["country_name", "country_code", "date_long", "date_short", "product_zh", "product_en"] | None = None
 
 
 class ShipmentExportChannelMappingIn(BaseModel):
@@ -329,6 +329,11 @@ class ShipmentBatchIdsIn(BaseModel):
     )
 
 
+class ShipmentSignIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ids: list[str] = Field(min_length=1, max_length=50)
+
+
 class ShipmentRouteAddIn(BaseModel):
     ids: list[str] = Field(min_length=1, max_length=50)
     nodeTime: str | None = None
@@ -361,7 +366,7 @@ class DpsExportJobCreateIn(BaseModel):
     export_type: str = Field(
         ...,
         validation_alias=AliasChoices("exportType", "export_type"),
-        description="cargo|mark|markSplit|markRename|markSelf|packinglist|warehouseform|warehouseEntry|warehouseEntryPdf",
+        description="cargo|mark|markSplit|markRename|markSelf|markSelfNoBarcode|packinglist|warehouseform|warehouseEntry|warehouseEntryPdf",
     )
     ids: list[str] = Field(
         ...,
@@ -490,7 +495,7 @@ class ShipmentDpsSyncByOrderRequest(BaseModel):
 
 
 class ShipmentDpsRouteStatusSyncRequest(BaseModel):
-    """明细状态同步：shipmentNos 为空则同步全部有 waybillId 的运单。"""
+    """明细状态同步；未指定运单时仅同步有 waybillId 的未签收运单。"""
 
     model_config = ConfigDict(populate_by_name=True)
 

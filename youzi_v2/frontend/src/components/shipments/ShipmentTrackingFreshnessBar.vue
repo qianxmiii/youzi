@@ -161,7 +161,7 @@ function onToggle(key: QuickFilter['key']) {
 
 <template>
   <div
-    class="freshness-panel shrink-0 rounded-xl border border-[var(--color-border)] bg-[var(--color-panel)] px-3 py-2"
+    class="freshness-panel shrink-0 rounded-lg border border-[var(--color-border)] bg-[var(--color-panel)] px-3 py-1"
   >
     <div class="scrollbar-subtle flex min-w-0 flex-nowrap items-center gap-2 overflow-x-auto overflow-y-hidden whitespace-nowrap">
       <span class="shrink-0 text-xs font-semibold tracking-tight text-[var(--color-fg-emphasis)]">

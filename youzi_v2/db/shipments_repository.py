@@ -13,6 +13,7 @@ from ..internal_tracking import INTERNAL_WAREHOUSE_PLACEHOLDER, mask_internal_su
 from .datetime_util import now_str
 from .carrier_tracking_logs_table import TABLE_NAME as CARRIER_TRACKING_TABLE
 from .internal_tracking_logs_table import TABLE_NAME as INTERNAL_TRACKING_TABLE
+from .shipment_tracking_time_candidates_table import PENDING_REVIEW_SQL
 from .shipment_tracking_time_candidates_table import TABLE_NAME as CANDIDATES_TABLE
 from .shipment_subscriptions_table import ShipmentSubscriptionsRepository
 from .shipments_table import TABLE_NAME
@@ -100,7 +101,7 @@ _LIST_SELECT = (
     "AS _carrier_name_zh, "
     "cu.track_query_lang AS _customer_track_query_lang, "
     f"EXISTS(SELECT 1 FROM {CANDIDATES_TABLE} c "
-    f"WHERE c.shipment_id = s.id AND c.review_status = 'pending_review') "
+    f"WHERE c.shipment_id = s.id AND {PENDING_REVIEW_SQL}) "
     f"AS _has_pending_tracking_time_review"
 )
 
@@ -637,9 +638,12 @@ class ShipmentsRepository:
                 )
                 params.extend([tq, tq, tq, tq])
         if workspace:
-            from .shipment_order_status import workspace_status_filter_sql
+            from .shipment_order_status import STATUS_CANCELLED, normalize_dps_order_status, workspace_status_filter_sql
 
-            ws_frag, ws_params = workspace_status_filter_sql(workspace, alias="s")
+            ws_frag, ws_params = workspace_status_filter_sql(
+                workspace, alias="s",
+                include_cancelled=normalize_dps_order_status(status_code) == STATUS_CANCELLED,
+            )
             if ws_frag:
                 conditions.append(ws_frag)
                 params.extend(ws_params)
@@ -758,7 +762,7 @@ class ShipmentsRepository:
         if pending_tracking_time_review is True:
             conditions.append(
                 f"EXISTS (SELECT 1 FROM {CANDIDATES_TABLE} c "
-                f"WHERE c.shipment_id = s.id AND c.review_status = 'pending_review')"
+                f"WHERE c.shipment_id = s.id AND {PENDING_REVIEW_SQL})"
             )
         if no_tracking:
             conditions.append(
@@ -972,8 +976,9 @@ class ShipmentsRepository:
             row = self._conn.execute(sql, params).fetchone()
             pending = self._conn.execute(
                 f"""
-                SELECT COUNT(*) AS c FROM {CANDIDATES_TABLE}
-                WHERE review_status = 'pending_review'
+                SELECT COUNT(*) AS c FROM {CANDIDATES_TABLE} c
+                INNER JOIN {TABLE_NAME} s ON s.id = c.shipment_id
+                WHERE {PENDING_REVIEW_SQL}
                 """
             ).fetchone()["c"]
             missing_amazon = self._conn.execute(
@@ -1513,6 +1518,20 @@ class ShipmentsRepository:
             )
             self._conn.commit()
 
+    def mark_dps_delivered(self, orders: dict[str, str]) -> None:
+        from .shipment_order_status import STATUS_DELIVERED, STATUS_IN_TRANSIT, LEGACY_IN_TRANSIT
+
+        with self._database.lock, self._conn:
+            now = now_str()
+            for item_id, waybill_id in orders.items():
+                result = self._conn.execute(
+                    f"""UPDATE {TABLE_NAME} SET status_code = ?, updated_time = ?
+                        WHERE id = ? AND waybill_id = ? AND status_code IN (?, ?)""",
+                    (STATUS_DELIVERED, now, item_id, waybill_id, STATUS_IN_TRANSIT, LEGACY_IN_TRANSIT),
+                )
+                if result.rowcount != 1:
+                    raise ValueError("运单已变化")
+
     def get_by_id(self, item_id: str) -> dict[str, Any] | None:
         with self._database.lock:
             row = self._conn.execute(
@@ -1595,16 +1614,22 @@ class ShipmentsRepository:
             return None
         return self._enrich_subscribed(_row_to_api(found))
 
-    def list_shipment_nos_with_waybill_id(self) -> list[str]:
-        """有 DPS waybill_id 的运单号（明细状态轻量同步用）。"""
+    def list_shipment_nos_for_dps_route_sync(self) -> list[str]:
+        """选择有 DPS 运单 ID 且仍需批量更新明细的运单。"""
+        from .shipment_order_status import DPS_ROUTE_SYNC_EXCLUDED_STATUSES
+
+        excluded_codes = sorted(DPS_ROUTE_SYNC_EXCLUDED_STATUSES)
+        placeholders = ", ".join("?" for _ in excluded_codes)
         with self._database.lock:
             rows = self._conn.execute(
                 f"""
                 SELECT shipment_no FROM {TABLE_NAME}
                 WHERE TRIM(COALESCE(shipment_no, '')) != ''
                   AND waybill_id IS NOT NULL AND TRIM(waybill_id) != ''
+                  AND UPPER(TRIM(COALESCE(status_code, ''))) NOT IN ({placeholders})
                 ORDER BY shipment_no
-                """
+                """,
+                excluded_codes,
             ).fetchall()
         return [str(r["shipment_no"]) for r in rows]
 

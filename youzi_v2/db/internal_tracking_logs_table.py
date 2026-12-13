@@ -41,6 +41,8 @@ _INDEXES = [
     f"ON {TABLE_NAME}(shipment_no, tracking_time, tracking_desc)",
 ]
 
+_DPS_COLUMNS = ("dps_node_id", "dps_status", "dps_status_name", "dps_estimated_delivery_date")
+
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
     legacy = conn.execute(
@@ -55,9 +57,17 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute(f"ALTER TABLE {LEGACY_TABLE} RENAME TO {TABLE_NAME}")
     elif current is None:
         conn.execute(_CREATE_SQL)
+    columns = {row[1] for row in conn.execute(f"PRAGMA table_info({TABLE_NAME})")}
+    for column in _DPS_COLUMNS:
+        if column not in columns:
+            conn.execute(f"ALTER TABLE {TABLE_NAME} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
     for stmt in _INDEXES:
         conn.execute(stmt)
     _dedupe_and_ensure_unique(conn)
+    conn.execute(
+        f"CREATE UNIQUE INDEX IF NOT EXISTS idx_{TABLE_NAME}_dps_node "
+        f"ON {TABLE_NAME}(shipment_no, dps_node_id) WHERE dps_node_id <> ''"
+    )
 
 
 def _dedupe_and_ensure_unique(conn: sqlite3.Connection) -> None:

@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import AppLayout from '@/layouts/AppLayout.vue'
 import { usePageTabs } from '@/composables/usePageTabs'
+import { ORDER_FLOW_MODULE, useModuleSettings } from '@/composables/useModuleSettings'
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -61,7 +62,7 @@ const router = createRouter({
           path: 'order-flow',
           name: 'order-flow',
           component: () => import('@/views/order-flow/OrderFlowView.vue'),
-          meta: { title: '订单流转' },
+          meta: { title: '订单流转', module: ORDER_FLOW_MODULE },
         },
         {
           path: 'shipments/pre-port',
@@ -80,6 +81,12 @@ const router = createRouter({
           name: 'shipment-exceptions',
           component: () => import('@/views/shipment-exceptions/ShipmentExceptionsView.vue'),
           meta: { title: '异常跟踪' },
+        },
+        {
+          path: 'shipments/customer-export',
+          name: 'shipment-customer-export',
+          component: () => import('@/views/shipments/ShipmentCustomerExportView.vue'),
+          meta: { title: '客户导出' },
         },
         {
           path: 'shipments/payment-reminders',
@@ -116,6 +123,18 @@ const router = createRouter({
           name: 'statistics',
           component: () => import('@/views/statistics/StatisticsView.vue'),
           meta: { title: '统计管理' },
+        },
+        {
+          path: 'admin/data-issues',
+          name: 'shipment-data-issues',
+          component: () => import('@/views/admin/ShipmentDataIssuesView.vue'),
+          meta: { title: '数据待处理' },
+        },
+        {
+          path: 'admin/modules',
+          name: 'module-management',
+          component: () => import('@/views/admin/ModuleManagementView.vue'),
+          meta: { title: '模块管理' },
         },
         {
           path: 'admin/attention-rules',
@@ -198,7 +217,21 @@ const router = createRouter({
   ],
 })
 
-router.afterEach((to) => {
+router.beforeEach(async (to) => {
+  const module = to.meta.module
+  if (typeof module !== 'string') return
+  const { refreshModules, isModuleEnabled } = useModuleSettings()
+  try {
+    await refreshModules()
+    if (isModuleEnabled(module)) return
+  } catch {
+    // 模块管理页提供加载失败后的重试入口。
+  }
+  return { name: 'module-management', query: { module } }
+})
+
+router.afterEach((to, _from, failure) => {
+  if (failure) return
   const title = (to.meta.title as string) || 'Youzi'
   document.title = `${title} · Youzi`
   usePageTabs().openFromRoute(to)

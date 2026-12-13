@@ -221,7 +221,7 @@ def pick_latest_last_mile_from_track_rows(
 
 
 def infer_last_mile_carrier_hint(number: str) -> LastMileCarrierHint | None:
-    """按单号前缀推断承运商（8=FedEx，1Z=UPS，15=DPD，C=CWE，0=DHL）。"""
+    """按单号前缀推断承运商（3 或 8=FedEx，1Z=UPS，15=DPD，C=CWE，0=DHL）。"""
     tn = (number or "").strip().upper().replace(" ", "")
     if not tn:
         return None
@@ -233,7 +233,7 @@ def infer_last_mile_carrier_hint(number: str) -> LastMileCarrierHint | None:
         return "conwest"
     if tn.startswith("0"):
         return "dhl"
-    if tn.startswith("8"):
+    if tn.startswith(("3", "8")):
         return "fedex"
     return None
 

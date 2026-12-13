@@ -3,9 +3,9 @@ from fastapi import APIRouter, Header
 from ..context import *
 from .shipment_list_query import ShipmentListFilters
 from ..schemas.delivery_window import DeliveryWindowIn
-from ..schemas.shipments import ShipmentExportTemplateIn, ShipmentRouteAddIn, ShipmentRoutePresetsIn
+from ..schemas.shipments import ShipmentExportTemplateIn, ShipmentRouteAddIn, ShipmentRoutePresetsIn, ShipmentSignIn
 from ..services import shipment_export_templates
-from ..services.shipment_excel import shipment_export_fields, shipment_export_formats
+from ..services.shipment_excel import read_shipment_export_preview, shipment_export_fields, shipment_export_formats
 from ..services.delivery_window import calculate_delivery_window
 from ..db.delivery_windows_table import load_window, save_window
 from ..db.datetime_util import now_str
@@ -13,6 +13,15 @@ from ..services.delivery_window_history import load_delivery_history
 from typing import Literal
 
 router = APIRouter()
+
+
+@router.post('/api/v1/shipments/sign')
+def shipment_sign(body: ShipmentSignIn):
+    from ..services.shipment_sign import sign_orders
+    try:
+        return sign_orders(shipments_repo, LOGISTICS_CONFIG_PATH, body.ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 @router.get('/api/v1/shipment-routes/options')
@@ -44,6 +53,7 @@ def shipment_route_add(body: ShipmentRouteAddIn):
 
 _SHIPMENT_EXPORT_MAX = 10_000
 _SHIPMENT_PRODUCT_EXPORT_MAX = 100
+_SHIPMENT_EXPORT_PREVIEW_ROWS = 5
 
 
 def _delivery_window(shipment_id: str, preferences: dict | None = None):
@@ -226,9 +236,11 @@ def export_shipments_excel(
     offset: int = 0,
     templateId: str | None = None,
     allowUnmappedChannels: bool = False,
+    preview: bool = False,
 ):
     """按当前筛选条件及所选模板导出运单。"""
     columns = None
+    template_name = "标准模板"
     channel_mapping = {}
     if templateId:
         try:
@@ -236,6 +248,7 @@ def export_shipments_excel(
         except KeyError:
             raise HTTPException(status_code=404, detail="导出模板不存在，请重新选择") from None
         columns = template["columns"]
+        template_name = template["name"]
         if any(column["field"] == "channel_code" for column in columns):
             channel_mapping = {row["channelCode"]: row["value"] for row in template.get("channelMappings", [])}
     shipment_nos = filters.get("shipment_nos")
@@ -257,14 +270,15 @@ def export_shipments_excel(
             ),
         )
     items = result.get("items") or []
-    if channel_mapping and not allowUnmappedChannels:
-        unmapped = shipment_export_templates.unmapped_channels(items, channel_mapping)
-        if unmapped:
-            raise HTTPException(status_code=409, detail={"code": "unmapped_export_channels", "channels": unmapped})
+    unmapped = shipment_export_templates.unmapped_channels(items, channel_mapping) if channel_mapping else []
+    if unmapped and not (preview or allowUnmappedChannels):
+        raise HTTPException(status_code=409, detail={"code": "unmapped_export_channels", "channels": unmapped})
+    export_items = items[:_SHIPMENT_EXPORT_PREVIEW_ROWS] if preview else items
     country_rows = None
     if columns and any(column.get("format") in ("country_name", "country_code") for column in columns):
         country_rows = code_tables_repo.list_rows("country_codes", limit=500)["items"]
     product_names = None
+    block_reason = None
     if columns and any(column["field"] == "product_name" for column in columns):
         from ..services.dps_order_product import query_export_product_names
 
@@ -272,17 +286,30 @@ def export_shipments_excel(
             waybill_id for item in items if (waybill_id := str(item.get("waybillId") or "").strip())
         ))
         if len(waybill_ids) > _SHIPMENT_PRODUCT_EXPORT_MAX:
-            raise HTTPException(
-                status_code=400,
-                detail=f"含产品明细的模板每次最多查询 {_SHIPMENT_PRODUCT_EXPORT_MAX} 票，请缩小筛选范围",
-            )
+            block_reason = f"含产品明细的模板每次最多查询 {_SHIPMENT_PRODUCT_EXPORT_MAX} 票，请缩小筛选范围"
+            if not preview:
+                raise HTTPException(status_code=400, detail=block_reason)
+        if preview:
+            waybill_ids = list(dict.fromkeys(
+                waybill_id for item in export_items if (waybill_id := str(item.get("waybillId") or "").strip())
+            ))
         try:
             product_names = query_export_product_names(LOGISTICS_CONFIG_PATH, waybill_ids)
         except ValueError:
             raise HTTPException(status_code=502, detail="读取 DPS 产品明细失败，请稍后重试") from None
     data = build_export_excel_bytes(
-        items, columns=columns, channel_mapping=channel_mapping, country_rows=country_rows, product_names=product_names,
+        export_items, columns=columns, channel_mapping=channel_mapping, country_rows=country_rows, product_names=product_names,
     )
+    if preview:
+        customers = {str(item.get("customer") or "").strip() for item in items}
+        return {
+            **read_shipment_export_preview(data),
+            "templateName": template_name,
+            "total": total,
+            "customer": filters.get("customer") or (next(iter(customers)) if len(customers) == 1 else None),
+            "unmappedChannels": unmapped,
+            "blockReason": block_reason,
+        }
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
     filename = f"运单导出_{ts}.xlsx"
     encoded = quote(filename)
@@ -341,6 +368,16 @@ def evaluate_exception_followup_reminders():
         trigger="manual",
     )
 
+@router.get("/api/v1/shipments/{item_id}/tracking-milestones")
+def list_shipment_tracking_milestones(item_id: str):
+    from ..services.bills_of_lading import get_shipment_milestones
+
+    milestones = get_shipment_milestones(shipments_repo._database, item_id)
+    if milestones is None:
+        raise HTTPException(status_code=404, detail="运单不存在")
+    return milestones
+
+
 @router.get("/api/v1/shipments/{item_id}/tracking-logs")
 def list_shipment_internal_tracking_logs(item_id: str, limit: int = 20, offset: int = 0):
     """内部路由轨迹（internal_tracking_logs）。"""
@@ -363,6 +400,19 @@ def list_shipment_carrier_tracking_logs(item_id: str, limit: int = 20, offset: i
         limit=limit,
         offset=offset,
     )
+
+
+@router.delete("/api/v1/shipments/{item_id}/tracking-logs/{log_id}")
+def delete_shipment_internal_tracking_log(item_id: str, log_id: str):
+    from ..services.shipment_route_delete import delete_route
+    from ..services.sync_coordination import DpsAuthorizationExpired
+
+    try:
+        return delete_route(shipments_repo, internal_tracking_repo, LOGISTICS_CONFIG_PATH, item_id, log_id)
+    except DpsAuthorizationExpired as exc:
+        raise HTTPException(401, str(exc)) from exc
+    except (ValueError, TypeError, FileNotFoundError) as exc:
+        raise HTTPException(503, str(exc)) from exc
 
 
 @router.get("/api/v1/shipments/{item_id}/tracking-time-candidates")
@@ -396,16 +446,33 @@ def recalculate_shipment_tracking_times(item_id: str):
 
 @router.get("/api/v1/shipment-tracking-time-candidates/pending")
 def list_pending_tracking_time_reviews(
+    shipment_no: str | None = Query(None, alias="shipmentNo"),
     limit: int = 50,
     offset: int = 0,
     carrier_code: str | None = Query(None, alias="carrierCode"),
+    date_direction: Literal["earlier", "same", "later"] | None = Query(None, alias="dateDirection"),
+    min_difference_days: int | None = Query(None, alias="minDifferenceDays", ge=0),
+    max_difference_days: int | None = Query(None, alias="maxDifferenceDays", ge=0),
 ):
     """待审批的签收时间候选列表（分页）。"""
+    if min_difference_days is not None and max_difference_days is not None and min_difference_days > max_difference_days:
+        raise HTTPException(status_code=400, detail="最少相差天数不能大于最多相差天数")
     return tracking_time_candidates_repo.list_pending_reviews(
+        shipment_no=shipment_no,
         limit=limit,
         offset=offset,
         carrier_code=carrier_code,
+        date_direction=date_direction,
+        min_difference_days=min_difference_days,
+        max_difference_days=max_difference_days,
     )
+
+
+@router.post("/api/v1/shipment-tracking-time-candidates/recalculate-carrier-deliveries")
+def recalculate_pending_carrier_deliveries_route():
+    from ..services.tracking_time_writeback import recalculate_pending_carrier_deliveries
+
+    return recalculate_pending_carrier_deliveries(shipments_repo._database)
 
 
 @router.post("/api/v1/shipment-tracking-time-candidates/batch-review")
@@ -414,8 +481,8 @@ def review_tracking_time_candidates_batch(body: TrackingTimeBatchReviewIn):
     from ..services.tracking_time_writeback import approve_signed_time_candidate
 
     action = body.action.strip().lower()
-    if action not in {"use_expected_delivery", "use_signed_track", "reject"}:
-        raise HTTPException(status_code=400, detail="批量仅支持采用预计送仓、签收节点或暂不处理")
+    if action not in {"use_expected_delivery", "approve", "use_signed_track", "reject"}:
+        raise HTTPException(status_code=400, detail="批量仅支持采用推荐、签收节点或保留当前签收")
     ids = [item.strip() for item in body.ids if item and item.strip()]
     if not ids:
         raise HTTPException(status_code=400, detail="请选择待审批记录")
@@ -1187,7 +1254,7 @@ def sync_shipments_route_status_from_dps(
     按本地 waybillId 调用 config.dps_route_status_query 明细状态接口，
     只回写 route_status（及预计送仓/最新轨迹摘要），联动清关异常。
     - 传入 shipmentNos：最多 200 个（勾选更新）
-    - 不传 / 空列表：同步全部有 waybillId 的运单
+    - 不传 / 空列表：同步有 waybillId 的未签收运单
     """
     from ..services.shipment_dps_route_status_sync import sync_route_status_by_waybill_ids
     from ..services.sync_coordination import DpsAuthorizationExpired

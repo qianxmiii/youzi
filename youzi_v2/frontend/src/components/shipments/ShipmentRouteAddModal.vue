@@ -8,11 +8,13 @@ import { api } from '@/api/client'
 import type { Shipment } from '@/types/shipment'
 import { syncShipmentsRouteStatusFromDps, syncTrackingAfterRouteAdd } from '@/api/shipments'
 import { ICON_STROKE } from '@/constants/icons'
+import { carrierRouteDate } from '@/utils/carrierRouteDate'
 import { normalizeRouteStatusLocalCode, ROUTE_STATUS_BADGE_TONE } from '@/constants/shipmentRouteStatus'
 
 const props = defineProps<{
   show: boolean
   shipments: Shipment[]
+  allowShipmentSelection?: boolean
   carrierSource?: { trackingTime: string; trackingDesc: string } | null
 }>()
 const emit = defineEmits<{ close: []; updated: [] }>()
@@ -23,6 +25,17 @@ const attempted = ref(false)
 const nodeTime = ref<number | null>(Date.now())
 const deliveryTime = ref<number | null>(Date.now())
 const timeSettingsOpen = ref(true)
+const shipmentIds = ref<string[]>([])
+const targetShipments = computed(() => {
+  if (!props.allowShipmentSelection) return props.shipments
+  const ids = new Set(shipmentIds.value)
+  return props.shipments.filter(shipment => ids.has(shipment.id))
+})
+const shipmentOptions = computed(() => props.shipments.map(shipment => ({
+  value: shipment.id,
+  label: shipment.waybillId?.trim() ? shipment.shipmentNo : `${shipment.shipmentNo} · 缺 DPS 运单 ID`,
+  disabled: !shipment.waybillId?.trim(),
+})))
 const description = ref('')
 const appointmentDate = ref<string | null>(null)
 const deliveredDate = ref<string | null>(null)
@@ -35,7 +48,7 @@ const appointmentDatePattern = /\{预计交仓日期\}|\bN\/N\b/g
 const needsAppointmentDate = computed(() => description.value.search(appointmentDatePattern) !== -1)
 const needsDeliveredDate = computed(() => description.value.includes(deliveredDatePlaceholder))
 const needsWarehouse = computed(() => description.value.includes(warehousePlaceholder))
-const missingWarehouseShipments = computed(() => props.shipments.filter(shipment => !shipment.addressCode?.trim()))
+const missingWarehouseShipments = computed(() => targetShipments.value.filter(shipment => !shipment.addressCode?.trim()))
 const missingDescriptionDate = computed(() => (needsAppointmentDate.value && !appointmentDate.value)
   || (needsDeliveredDate.value && !deliveredDate.value))
 
@@ -52,7 +65,7 @@ const resolvedDescription = computed(() => {
 const warehousePreviews = computed(() => {
   if (!needsWarehouse.value) return []
   const counts = new Map<string, number>()
-  for (const shipment of props.shipments) {
+  for (const shipment of targetShipments.value) {
     const code = shipment.addressCode?.trim()
     if (code) counts.set(code, (counts.get(code) ?? 0) + 1)
   }
@@ -129,11 +142,20 @@ function isPresetSelected(preset: RoutePreset) {
 
 function applyPreset(preset: RoutePreset) {
   suggestDescription.value = false
-  appointmentDate.value = null
-  deliveredDate.value = null
+  if (!props.carrierSource) {
+    appointmentDate.value = null
+    deliveredDate.value = null
+  }
   description.value = preset.text
   status.value = preset.status
 }
+
+watch([needsAppointmentDate, needsDeliveredDate], ([appointment, delivered]) => {
+  const source = props.carrierSource
+  if (!source || appointment === delivered) return
+  const field = appointment ? appointmentDate : deliveredDate
+  field.value ??= carrierRouteDate(source.trackingDesc, source.trackingTime)
+})
 
 function updateDescription(value: string) {
   description.value = value
@@ -169,8 +191,8 @@ async function savePresetConfig() {
     configError.value = typeof detail === 'string' ? detail : '路由配置保存失败，请重试。'
   } finally { configSaving.value = false }
 }
-const invalid = computed(() => !props.shipments.length || props.shipments.length > 50
-  || props.shipments.some(s => !s.waybillId) || !nodeTime.value || !deliveryTime.value
+const invalid = computed(() => !targetShipments.value.length || targetShipments.value.length > 50
+  || targetShipments.value.some(s => !s.waybillId) || !nodeTime.value || !deliveryTime.value
   || !resolvedDescription.value || missingDescriptionDate.value
   || (needsWarehouse.value && missingWarehouseShipments.value.length > 0)
   || !selectedStatusLabel.value)
@@ -201,6 +223,8 @@ let revision = 0
 watch(() => props.show, async show => {
   const current = ++revision
   if (!show) return
+  const eligible = shipmentOptions.value.filter(option => !option.disabled)
+  shipmentIds.value = eligible.length <= 50 ? eligible.map(option => option.value) : []
   const now = new Date(), delivery = new Date(now)
   delivery.setDate(delivery.getDate() + 15)
   nodeTime.value = props.carrierSource ? carrierSourceTime.value : now.getTime()
@@ -260,7 +284,7 @@ async function submit() {
   try {
     const result = await api<{ items: Result[] }>('/api/v1/shipment-routes', {
       method: 'POST', retry: 0, timeout: 900_000,
-      body: { ids: props.shipments.map(s => s.id), nodeTime: formatTime(nodeTime.value), estimatedDeliveryDate: formatTime(deliveryTime.value), nodeDesc: resolvedDescription.value, status: status.value },
+      body: { ids: targetShipments.value.map(s => s.id), nodeTime: formatTime(nodeTime.value), estimatedDeliveryDate: formatTime(deliveryTime.value), nodeDesc: resolvedDescription.value, status: status.value },
     })
     results.value = result.items
     if (result.items.every(r => r.status === 'success')) message.success('路由新增成功')
@@ -308,12 +332,23 @@ async function submit() {
       </div>
     </section>
     <template v-else>
-    <div class="mb-3 flex items-start gap-2 text-sm">
-      <span v-if="shipments.length > 1" class="shrink-0 rounded bg-[var(--color-border-subtle)] px-2">{{ shipments.length }} 票</span>
-      <span class="max-h-20 min-w-0 overflow-auto break-words font-medium">{{ shipments.map(s => s.shipmentNo).join('、') }}</span>
+    <NSelect
+      v-if="allowShipmentSelection"
+      v-model:value="shipmentIds"
+      :options="shipmentOptions"
+      :disabled="busy || attempted"
+      class="mb-3"
+      multiple filterable clearable :max-tag-count="4"
+      placeholder="选择本次新增的运单，最多 50 票"
+      aria-label="新增路由运单"
+    />
+    <div v-else class="mb-3 flex items-start gap-2 text-sm">
+      <span v-if="targetShipments.length > 1" class="shrink-0 rounded bg-[var(--color-border-subtle)] px-2">{{ targetShipments.length }} 票</span>
+      <span class="max-h-20 min-w-0 overflow-auto break-words font-medium">{{ targetShipments.map(s => s.shipmentNo).join('、') }}</span>
     </div>
-    <p v-if="shipments.length > 50" role="alert" class="mb-3 text-sm text-red-600">单次最多 50 票。</p>
-    <p v-if="shipments.some(s => !s.waybillId)" class="mb-3 text-sm text-red-600">部分运单缺少 DPS ID，请先更新运单。</p>
+    <p v-if="targetShipments.length > 50" role="alert" class="mb-3 text-sm text-red-600">单次最多 50 票。</p>
+    <p v-if="targetShipments.some(s => !s.waybillId)" class="mb-3 text-sm text-red-600">部分运单缺少 DPS ID，请先更新运单。</p>
+    <p v-else-if="allowShipmentSelection && shipmentOptions.some(option => option.disabled)" class="mb-3 text-xs text-secondary">缺 DPS 运单 ID 的运单，请先更新运单资料。</p>
     <section v-if="carrierSource" aria-label="承运商轨迹原文" class="mb-3 space-y-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-border-subtle)] px-3 py-2 text-sm">
       <div class="flex flex-wrap items-center justify-between gap-x-2">
         <h3 class="flex items-center gap-2 font-medium">承运商轨迹 <CarrierVisibilityToggle /></h3>
@@ -410,7 +445,7 @@ async function submit() {
         <h3 class="text-sm font-semibold">提交预览</h3>
         <span v-if="selectedStatusLabel" class="text-xs text-[var(--color-muted)]">{{ selectedStatusLabel }}</span>
       </div>
-      <template v-if="needsWarehouse && shipments.length > 1">
+      <template v-if="needsWarehouse && targetShipments.length > 1">
         <div class="max-h-40 space-y-1 overflow-y-auto">
           <div v-for="group in warehousePreviews" :key="group.code" class="rounded border border-[var(--color-border)] px-2.5 py-1.5">
             <h4 class="font-medium">{{ group.code }} · {{ group.count }} 票</h4>

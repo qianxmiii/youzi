@@ -8,10 +8,33 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import requests
+from fastapi import HTTPException
+from youzi_v2.services import shipment_route_delete
 
 from youzi_v2.db.app_settings_table import ensure_schema
 from youzi_v2.services.shipment_dps_route_status_sync import pick_latest_milestone_from_nodes
 from youzi_v2.services.shipment_route_add import add_routes, route_options, route_presets, save_route_presets
+
+
+class RouteDeleteTests(unittest.TestCase):
+    def test_explicit_remote_failure_preserves_local_route(self):
+        shipments, tracking = Mock(), Mock()
+        shipments.get_by_id.return_value = {"shipmentNo": "TEST"}
+        tracking.get_dps_node.return_value = {"dps_node_id": "test-node"}
+        config = {"dps_deleteRouteByID": {"url": "https://example.invalid/routes"}}
+        with (
+            patch.object(shipment_route_delete, "load_config_json", return_value=config),
+            patch.object(shipment_route_delete, "resolve_dps_authorization", return_value="test"),
+            patch.object(requests, "delete") as delete,
+        ):
+            delete.return_value.status_code = 200
+            for flag in ("success", "data"):
+                with self.subTest(flag=flag):
+                    delete.return_value.json.return_value = {"code": 200, flag: False}
+                    with self.assertRaises(HTTPException) as caught:
+                        shipment_route_delete.delete_route(shipments, tracking, None, "test", "log")
+                    self.assertEqual(caught.exception.status_code, 502)
+                    tracking.delete_dps_node.assert_not_called()
 
 
 class Clock(datetime):
@@ -89,7 +112,7 @@ class RouteAddTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.run_add(ids=('A', 'B'))
             request.assert_not_called()
-        self.assertEqual([option['value'] for option in route_options(self.repo)], ['601', '777', '100'])
+        self.assertEqual([option['value'] for option in route_options(self.repo)], ['100', '601', '777'])
 
     def test_information_can_be_saved_and_submitted_without_becoming_latest_milestone(self):
         preset = {'label': '信息通知', 'status': '100', 'text': 'Update provided'}

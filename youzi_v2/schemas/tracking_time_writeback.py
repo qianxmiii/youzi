@@ -10,7 +10,7 @@ class TrackingTimeReviewIn(BaseModel):
 
     action: str = Field(
         ...,
-        description="use_expected_delivery | use_signed_track | manual | reject",
+        description="approve | use_expected_delivery | use_signed_track | manual | reject",
     )
     manual_value: str | None = Field(
         default=None,
@@ -24,5 +24,5 @@ class TrackingTimeBatchReviewIn(BaseModel):
     ids: list[str] = Field(..., min_length=1, max_length=200)
     action: str = Field(
         ...,
-        description="use_expected_delivery | use_signed_track | reject",
+        description="approve | use_expected_delivery | use_signed_track | reject",
     )

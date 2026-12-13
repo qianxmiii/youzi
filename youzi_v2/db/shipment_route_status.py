@@ -9,6 +9,7 @@ from typing import Any
 ROUTE_STATUS_SEEDS: list[tuple[str, str, str, str, int, bool]] = [
     ("INFO", "100", "信息传递", "Info", 10, False),
     ("WAREHOUSE_IN", "202", "入库", "Warehouse in", 20, True),
+    ("WAREHOUSE_OUT", "203", "出库", "Warehouse out", 25, True),
     ("EXPORT_CUSTOMS_RELEASE", "205", "出口海关放行", "Export customs release", 30, True),
     ("EXPORT_CUSTOMS_EXCEPTION", "206", "出口海关异常", "Export customs exception", 40, True),
     ("DEPARTED_POL", "301", "离开起运港", "Departed POL", 50, True),

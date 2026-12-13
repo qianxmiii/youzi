@@ -103,4 +103,8 @@ def query_waybill_route_info(
         return []
     if not isinstance(data, list):
         raise ValueError("DPS 明细状态轨迹 data 须为数组")
-    return [x for x in data if isinstance(x, dict)]
+    if any(not isinstance(node, dict) for node in data):
+        raise ValueError("DPS 明细节点格式无效，已保留本地轨迹")
+    if any(str(node.get("commerceWaybillId") or commerce_waybill_id).strip() != commerce_waybill_id for node in data):
+        raise ValueError("DPS 明细节点与运单不匹配，已保留本地轨迹")
+    return data

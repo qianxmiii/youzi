@@ -1,20 +1,22 @@
 <script setup lang="ts">
 import { carrierVisible } from '@/composables/useCarrierPrivacy'
 import CarrierVisibilityToggle from '@/components/common/CarrierVisibilityToggle.vue'
-import { Check, Copy } from 'lucide-vue-next'
+import { Check, Copy, Trash2 } from 'lucide-vue-next'
 import { ICON_STROKE } from '@/constants/icons'
-import { NButton, NSpin, useMessage } from 'naive-ui'
+import { NButton, NPopconfirm, NSpin, useMessage } from 'naive-ui'
 import { computed, onMounted, ref, watch } from 'vue'
 import {
+  deleteShipmentTrackingLog,
   getShipmentCarrierTrackingLogs,
   getShipmentTrackingLogs,
   getShipment,
   syncCarrierTracking,
-  syncTracking,
+  syncShipmentsRouteStatusFromDps,
 } from '@/api/shipments'
 import type { CarrierTrackingLog } from '@/types/tracking'
 import type { Shipment } from '@/types/shipment'
 import { notifyTrackingSyncResult } from '@/utils/trackingSyncNotify'
+import { apiErrorMessage } from '@/utils/apiError'
 
 const props = withDefaults(
   defineProps<{
@@ -33,7 +35,7 @@ const emit = defineEmits<{
   'shipment-updated': [shipment: Shipment]
 }>()
 
-type LogRow = { id: string; trackingTime: string; trackingDesc: string }
+type LogRow = { id: string; trackingTime: string; trackingDesc: string; dpsNodeId?: string | null }
 
 const message = useMessage()
 
@@ -44,8 +46,26 @@ const syncingCarrier = ref(false)
 const logs = ref<LogRow[]>([])
 const total = ref(0)
 const copiedLogId = ref<string | null>(null)
+const deletingLogId = ref<string | null>(null)
 
 const isDrawer = computed(() => props.mode === 'drawer')
+const timeline = ref<HTMLElement | null>(null)
+const timelineMinHeight = ref('')
+
+// 清空旧轨迹前保留当前可见区域，避免加载中或新列表较短时浏览器收缩滚动范围。
+function keepTimelinePosition() {
+  const panel = timeline.value
+  if (!panel) return
+  timelineMinHeight.value = ''
+  for (let parent = panel.parentElement; parent; parent = parent.parentElement) {
+    if (parent.scrollTop <= 0 || !/^(auto|scroll)$/.test(getComputedStyle(parent).overflowY)) continue
+    const bottom = parent.getBoundingClientRect().top + parent.clientTop + parent.clientHeight
+    const height = Math.min(parent.clientHeight, bottom - panel.getBoundingClientRect().top)
+    if (height > 0) timelineMinHeight.value = Math.ceil(height) + 'px'
+    break
+  }
+}
+
 let loadRevision = 0
 let loadedScope = ''
 
@@ -53,6 +73,7 @@ async function load() {
   const revision = ++loadRevision
   const scope = `${props.shipmentId}:${activeTab.value}`
   if (scope !== loadedScope) {
+    if (isDrawer.value) keepTimelinePosition()
     logs.value = []
     total.value = 0
   }
@@ -124,28 +145,68 @@ async function copyLog(log: LogRow) {
 }
 
 async function refreshShipmentAfterSync() {
+  const shipmentId = props.shipmentId
   try {
-    const row = await getShipment(props.shipmentId)
-    emit('shipment-updated', row)
+    const row = await getShipment(shipmentId)
+    if (shipmentId === props.shipmentId) emit('shipment-updated', row)
   } catch {
     /* 列表/抽屉已有行数据兜底 */
   }
 }
 
+async function deleteLog(log: LogRow) {
+  if (activeTab.value !== 'internal' || !log.dpsNodeId?.trim() || deletingLogId.value || syncingInternal.value || syncingCarrier.value) return
+  const shipmentId = props.shipmentId
+  deletingLogId.value = log.id
+  try {
+    const result = await deleteShipmentTrackingLog(shipmentId, log.id)
+    if (shipmentId === props.shipmentId) {
+      if (activeTab.value === 'internal') {
+        logs.value = logs.value.filter(row => row.id !== log.id)
+        total.value = Math.max(0, total.value - 1)
+        if (result.refreshed) await load().catch(() => message.warning('路由已删除，轨迹列表刷新失败'))
+      }
+      if (shipmentId === props.shipmentId) await refreshShipmentAfterSync()
+    }
+    if (result.refreshed) message.success('路由已删除')
+    else message.warning('DPS 已删除路由，刷新未完成，可点击「更新内部路由」核对')
+  } catch (error) {
+    message.error(apiErrorMessage(error, '删除内部路由失败'))
+  } finally {
+    deletingLogId.value = null
+  }
+}
+
 async function handleSyncInternal() {
-  const sn = props.shipment?.shipmentNo?.trim()
+  if (syncingInternal.value || syncingCarrier.value || deletingLogId.value) return
+  const shipment = props.shipment
+  const sn = shipment?.shipmentNo?.trim()
   if (!sn) {
     message.warning('缺少运单号')
     return
   }
+  if (!shipment?.waybillId?.trim()) {
+    message.warning('缺少 DPS 运单 ID，请先更新运单资料')
+    return
+  }
   syncingInternal.value = true
   try {
-    const res = await syncTracking([sn])
-    notifyTrackingSyncResult(message, res, '内部轨迹')
+    const res = await syncShipmentsRouteStatusFromDps([sn])
+    if (res.missingWaybillId) {
+      message.warning('缺少 DPS 运单 ID，请先更新运单资料')
+      return
+    }
+    if (res.failed) {
+      message.error(res.errors?.[0] || '更新内部路由失败')
+      return
+    }
     await reloadInternalTracking()
     await refreshShipmentAfterSync()
+    if (res.empty) message.info('DPS 暂无轨迹节点')
+    else if (res.updated) message.success('内部路由已更新')
+    else message.info('内部路由无变化')
   } catch (e) {
-    message.error(e instanceof Error ? e.message : '更新内部轨迹失败')
+    message.error(e instanceof Error ? e.message : '更新内部路由失败')
   } finally {
     syncingInternal.value = false
   }
@@ -175,7 +236,7 @@ async function handleSyncCarrier() {
 
 <template>
   <!-- Drawer：设计稿时间轴 -->
-  <div v-if="isDrawer" class="tracking-timeline-section">
+  <div v-if="isDrawer" ref="timeline" class="tracking-timeline-section" :style="{ minHeight: timelineMinHeight }">
     <div class="tracking-tab-switch tracking-tab-switch--full mb-3 rounded-lg p-0.5">
       <button
         type="button"
@@ -202,10 +263,10 @@ async function handleSyncCarrier() {
         class="flex-1"
         :loading="syncingInternal"
         :disabled="syncingCarrier"
-        title="以 DPS 接口全量覆盖本地轨迹（删除源端已删节点）"
+        title="同步当前运单的内部轨迹和明细状态"
         @click="handleSyncInternal"
       >
-        更新内部轨迹
+        更新内部路由
       </NButton>
       <NButton
         size="small"
@@ -263,7 +324,25 @@ async function handleSyncCarrier() {
               />
             </button>
             <div class="flex flex-wrap items-center gap-x-2">
-              <div class="timeline-time">{{ log.trackingTime }}</div>
+              <time class="timeline-time" :title="log.trackingTime">{{ log.trackingTime.replace(/^\d{4}-(\d\d-\d\d)[T ](\d\d:\d\d):\d\d$/, '$1 $2') }}</time>
+              <NPopconfirm
+                v-if="activeTab === 'internal' && log.dpsNodeId?.trim()"
+                positive-text="删除"
+                negative-text="取消"
+                @positive-click="deleteLog(log)"
+              >
+                <template #trigger>
+                  <NButton
+                    size="tiny" quaternary type="error"
+                    title="删除内部路由" aria-label="删除内部路由"
+                    :loading="deletingLogId === log.id"
+                    :disabled="Boolean(deletingLogId) || syncingInternal || syncingCarrier || loading"
+                  >
+                    <template #icon><Trash2 :size="14" :stroke-width="ICON_STROKE" aria-hidden="true" /></template>
+                  </NButton>
+                </template>
+                确定从 DPS 删除这条路由？
+              </NPopconfirm>
               <slot
                 v-if="activeTab === 'carrier' && !loading"
                 name="carrier-log-action"
@@ -355,6 +434,10 @@ async function handleSyncCarrier() {
 }
 
 .tracking-tab-switch--full {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  box-shadow: 0 0 0 5px var(--color-panel);
   display: flex;
   width: 100%;
 }
@@ -401,7 +484,7 @@ async function handleSyncCarrier() {
   position: relative;
   display: flex;
   gap: 0.875rem;
-  padding-bottom: 1.25rem;
+  padding-bottom: 0.875rem;
 }
 
 .tracking-timeline-item:last-child {

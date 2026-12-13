@@ -1,12 +1,15 @@
 <script setup lang="ts">
+import { useWorkspaceRefresh } from '@/composables/useWorkspaceRefresh'
 import { carrierVisible, displayCarrier } from '@/composables/useCarrierPrivacy'
 import {
   NButton,
   NDataTable,
   NDatePicker,
   NDropdown,
+  NInputNumber,
   NModal,
   NPagination,
+  NPopover,
   NSelect,
   NSpace,
   NTooltip,
@@ -17,23 +20,27 @@ import type { DataTableColumns } from 'naive-ui'
 import { Copy } from 'lucide-vue-next'
 import { computed, h, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { getShipment, getShipmentFilterOptions, listPendingTrackingTimeReviews, reviewTrackingTimeCandidate, batchReviewTrackingTimeCandidates } from '@/api/shipments'
+import { getShipment, getShipmentFilterOptions, listPendingTrackingTimeReviews, recalculatePendingCarrierDeliveries, reviewTrackingTimeCandidate, batchReviewTrackingTimeCandidates } from '@/api/shipments'
 import { buildCarrierSelectOptions } from '@/utils/carrierFilterOptions'
 import ShipmentTrackingDrawer from '@/components/shipments/ShipmentTrackingDrawer.vue'
 import TableActionIcon from '@/components/common/TableActionIcon.vue'
 import { ICON_STROKE } from '@/constants/icons'
 import type { Shipment } from '@/types/shipment'
-import type { TrackingTimeCandidate, TrackingTimeReviewAction } from '@/types/trackingTimeWriteback'
+import type { TrackingTimeCandidate, TrackingTimeDateDirection, TrackingTimeReviewAction } from '@/types/trackingTimeWriteback'
+import { CARRIER_DELIVERY_SOURCE } from '@/types/trackingTimeWriteback'
 import { formatAbsoluteDateTime, formatDateYmd, formatTimestampForApi } from '@/utils/formatDateTime'
 import { usePendingTrackingTimeReviewCount } from '@/composables/usePendingTrackingTimeReviewCount'
 
 const message = useMessage()
 const dialog = useDialog()
 const router = useRouter()
+const targetShipment = router.currentRoute.value.query.shipmentNo
+const shipmentFilter = ref(typeof targetShipment === 'string' ? targetShipment : '')
 const { refreshPendingTrackingTimeReviewCount } = usePendingTrackingTimeReviewCount()
 const loading = ref(false)
+const recalculating = ref(false)
 const reviewingId = ref<string | null>(null)
-const batching = ref<'use_expected_delivery' | 'use_signed_track' | 'reject' | null>(null)
+const batching = ref<'approve' | 'use_signed_track' | 'reject' | null>(null)
 const checkedRowKeys = ref<string[]>([])
 const manualRow = ref<TrackingTimeCandidate | null>(null)
 const manualAt = ref<number | null>(null)
@@ -48,61 +55,106 @@ const trackingDrawerTab = ref<'internal' | 'carrier'>('carrier')
 const exceptionLabelByCode = ref<Record<string, string>>({})
 const filterCarrier = ref<string | null>(null)
 const carrierOptions = ref<{ label: string; value: string }[]>([])
+interface DifferenceFilter {
+  direction: TrackingTimeDateDirection | null
+  min: number | null
+  max: number | null
+}
+const emptyDifferenceFilter: DifferenceFilter = { direction: null, min: null, max: null }
+const differenceFilter = ref<DifferenceFilter>({ ...emptyDifferenceFilter })
+const draftDifference = ref<DifferenceFilter>({ ...emptyDifferenceFilter })
+const differenceOpen = ref(false)
+const directionOptions = [
+  { value: 'earlier', label: '对照较早' },
+  { value: 'same', label: '同一天' },
+  { value: 'later', label: '对照较晚' },
+]
+const invalidDifference = computed(() =>
+  draftDifference.value.min != null && draftDifference.value.max != null && draftDifference.value.min > draftDifference.value.max,
+)
+const differenceLabel = computed(() => {
+  const { direction, min, max } = differenceFilter.value
+  const label = directionOptions.find((option) => option.value === direction)?.label
+  let range = ''
+  if (min != null && max != null) range = min === max ? `${min} 天` : `${min}–${max} 天`
+  else if (min != null) range = `≥${min} 天`
+  else if (max != null) range = `≤${max} 天`
+  return [label, range].filter(Boolean).join(' · ')
+})
+
+function applyDifferenceFilter(clear = false) {
+  if (!clear && invalidDifference.value) return
+  differenceFilter.value = { ...(clear ? emptyDifferenceFilter : draftDifference.value) }
+  differenceOpen.value = false
+}
 
 function formatTime(value: string | null | undefined) {
   const text = (value || '').trim()
   if (!text) return '—'
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text
   return formatAbsoluteDateTime(text) || text
 }
 
-function renderDateWithTime(value: string | null | undefined) {
+function renderDateWithTime(value: string | null | undefined, source = '', description = '') {
   if (!value?.trim()) return '—'
   return h(NTooltip, { trigger: 'hover' }, {
     trigger: () => h('span', {
-      class: 'whitespace-nowrap tabular-nums',
+      class: source ? 'whitespace-nowrap tabular-nums font-semibold' : 'whitespace-nowrap tabular-nums',
       'aria-label': formatTime(value),
-    }, formatDateYmd(value)),
-    default: () => formatTime(value),
+    }, [formatDateYmd(value), source && h('small', { class: 'block text-[var(--color-muted)]' }, source)]),
+    default: () => [formatTime(value), description && h('div', { class: 'max-w-xs whitespace-pre-wrap' }, description)],
   })
 }
 
 function dateDifference(row: TrackingTimeCandidate) {
-  const days = (Date.parse(formatDateYmd(row.compareValue)) - Date.parse(formatDateYmd(row.candidateValue))) / 86_400_000
-  if (!Number.isFinite(days)) return '—'
+  const days = row.dateDifferenceDays
+  if (days == null) return '—'
   if (days === 0) return '同一天'
-  return `签收${days > 0 ? '晚' : '早'} ${Math.abs(days)} 天`
+  return h('span', {
+    class: 'inline-block whitespace-nowrap rounded px-1.5 py-0.5 text-xs font-medium tabular-nums ' +
+      (days > 0 ? 'bg-orange-500/10 text-orange-700 dark:text-orange-300' : 'bg-blue-500/10 text-blue-700 dark:text-blue-300'),
+  }, `对照${days > 0 ? '晚' : '早'} ${Math.abs(days)} 天`)
 }
 
+let loadRevision = 0
 async function load() {
+  const revision = ++loadRevision
   loading.value = true
   error.value = ''
   try {
     const res = await listPendingTrackingTimeReviews({
+      shipmentNo: shipmentFilter.value || undefined,
       limit: pageSize.value,
       offset: (page.value - 1) * pageSize.value,
       carrierCode: filterCarrier.value || undefined,
+      dateDirection: differenceFilter.value.direction ?? undefined,
+      minDifferenceDays: differenceFilter.value.min ?? undefined,
+      maxDifferenceDays: differenceFilter.value.max ?? undefined,
     })
+    if (revision !== loadRevision) return
     items.value = res.items
     total.value = res.total
     const visible = new Set(res.items.map((row) => row.id))
     checkedRowKeys.value = checkedRowKeys.value.filter((id) => visible.has(id))
     await refreshPendingTrackingTimeReviewCount()
   } catch (e) {
+    if (revision !== loadRevision) return
     items.value = []
     total.value = 0
     error.value = e instanceof Error ? e.message : '加载失败'
   } finally {
-    loading.value = false
+    if (revision === loadRevision) loading.value = false
   }
 }
 
 async function review(row: TrackingTimeCandidate, action: TrackingTimeReviewAction, manualValue?: string) {
-  if (reviewingId.value || batching.value) return
+  if (reviewingId.value || batching.value || recalculating.value) return
   reviewingId.value = row.id
   try {
     await reviewTrackingTimeCandidate(row.id, { action, manualValue })
     const labels: Record<string, string> = {
       use_expected_delivery: '已采用预计送仓时间',
+      approve: '已采用推荐签收日期',
       use_signed_track: '已采用签收节点时间',
       manual: '已写入手动签收时间',
       reject: '已保留当前签收',
@@ -121,15 +173,35 @@ async function review(row: TrackingTimeCandidate, action: TrackingTimeReviewActi
   }
 }
 
+async function recalculateCarrierDeliveries() {
+  if (recalculating.value || reviewingId.value || batching.value) return
+  recalculating.value = true
+  try {
+    const { filled, matched, conflicts } = await recalculatePendingCarrierDeliveries()
+    const resolved = filled + matched
+    if (resolved || conflicts) {
+      message.success(`已关闭 ${resolved} 条待审批，${conflicts} 条承运商日期冲突待核对`)
+    } else {
+      message.info('没有可根据承运商轨迹更新的待审批记录')
+    }
+    if (page.value === 1) await load()
+    else page.value = 1
+  } catch (e) {
+    message.error(e instanceof Error ? e.message : '重算签收失败')
+  } finally {
+    recalculating.value = false
+  }
+}
+
 const batchLabels = {
-  use_expected_delivery: '采用预计送仓',
-  use_signed_track: '采用签收节点',
+  approve: '采用推荐',
+  use_signed_track: '采用对照轨迹',
   reject: '保留当前签收',
 }
 
 function confirmBatchReview(action: keyof typeof batchLabels) {
   const ids = checkedRowKeys.value.filter(Boolean)
-  if (!ids.length || batching.value || reviewingId.value) return
+  if (!ids.length || batching.value || reviewingId.value || recalculating.value) return
   dialog.warning({
     title: '批量审批',
     content: `为选中的 ${ids.length} 票${batchLabels[action]}？`,
@@ -140,7 +212,7 @@ function confirmBatchReview(action: keyof typeof batchLabels) {
 }
 
 async function batchReview(action: keyof typeof batchLabels, ids: string[]) {
-  if (batching.value || reviewingId.value) return
+  if (batching.value || reviewingId.value || recalculating.value) return
   batching.value = action
   try {
     const res = await batchReviewTrackingTimeCandidates({ ids, action })
@@ -321,16 +393,20 @@ const columns = computed<DataTableColumns<TrackingTimeCandidate>>(() => [
     render: (row) => displayCarrier(carrierDisplayLabel(row)),
   },
   {
-    title: '预计送仓（推荐）',
+    title: '推荐',
     key: 'candidateValue',
     width: 124,
-    render: (row) => renderDateWithTime(row.candidateValue),
+    render: (row) => renderDateWithTime(
+      row.candidateValue,
+      row.recommendedSource === CARRIER_DELIVERY_SOURCE ? '承运商签收' : '预计送仓',
+      row.sourceTrackDesc,
+    ),
   },
   {
-    title: '签收节点',
+    title: '对照轨迹',
     key: 'compareValue',
     width: 112,
-    render: (row) => renderDateWithTime(row.compareValue),
+    render: (row) => renderDateWithTime(row.compareValue, '', row.compareSourceTrackDesc),
   },
   {
     title: '当前签收',
@@ -359,7 +435,8 @@ const columns = computed<DataTableColumns<TrackingTimeCandidate>>(() => [
     fixed: 'right',
     render: (row) => {
       const busy = reviewingId.value === row.id
-      const disabled = batching.value != null || reviewingId.value != null
+      const disabled = batching.value != null || reviewingId.value != null || recalculating.value
+      const carrier = row.recommendedSource === CARRIER_DELIVERY_SOURCE
       return h(NSpace, { size: 4, wrap: false }, () => [
           h(
             NButton,
@@ -368,9 +445,9 @@ const columns = computed<DataTableColumns<TrackingTimeCandidate>>(() => [
               type: 'primary',
               loading: busy,
               disabled,
-              onClick: () => void review(row, 'use_expected_delivery'),
+              onClick: () => void review(row, carrier ? 'approve' : 'use_expected_delivery'),
             },
-            () => '用预计',
+            () => carrier ? '用承运商' : '用预计',
           ),
           h(
             NButton,
@@ -380,7 +457,7 @@ const columns = computed<DataTableColumns<TrackingTimeCandidate>>(() => [
               disabled: disabled || !row.compareValue?.trim(),
               onClick: () => void review(row, 'use_signed_track'),
             },
-            () => '用节点',
+            () => carrier ? '用对照' : '用节点',
           ),
           h(
             NDropdown,
@@ -392,13 +469,17 @@ const columns = computed<DataTableColumns<TrackingTimeCandidate>>(() => [
   },
 ])
 
-watch([page, pageSize], () => {
+watch([page, pageSize, filterCarrier, differenceFilter, shipmentFilter], () => {
   void load()
 })
 
-watch(filterCarrier, () => {
+watch([filterCarrier, differenceFilter, shipmentFilter], () => {
   page.value = 1
-  void load()
+  checkedRowKeys.value = []
+}, { flush: 'sync' })
+
+watch(differenceOpen, (show) => {
+  if (show) draftDifference.value = { ...differenceFilter.value }
 })
 
 onMounted(() => {
@@ -416,6 +497,7 @@ onMounted(() => {
       /* 异常类型标签可选 */
     })
 })
+useWorkspaceRefresh(load)
 </script>
 
 <template>
@@ -423,6 +505,7 @@ onMounted(() => {
     <div class="flex shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-2">
       <div class="flex items-center gap-3">
         <h2 class="page-h2">轨迹审批</h2>
+        <NButton v-if="shipmentFilter" size="tiny" secondary @click="shipmentFilter = ''">{{ shipmentFilter }} ×</NButton>
         <span class="text-sm tabular-nums text-[var(--color-fg-secondary)]">待审批 {{ total }} 票</span>
       </div>
       <div class="tracking-approval-filters" :class="{ 'tracking-approval-filters--masked': !carrierVisible }">
@@ -439,7 +522,40 @@ onMounted(() => {
           placeholder="全部"
           aria-label="承运商筛选"
         />
-        <NButton size="small" :loading="loading" @click="load">刷新</NButton>
+        <NPopover v-model:show="differenceOpen" trigger="click" placement="bottom-end">
+          <template #trigger>
+            <NButton size="small" :type="differenceLabel ? 'primary' : 'default'" :secondary="Boolean(differenceLabel)">
+              {{ differenceLabel || '差几天' }}
+            </NButton>
+          </template>
+          <div class="flex w-60 max-w-[calc(100vw-3rem)] flex-col gap-2">
+            <NSelect
+              v-model:value="draftDifference.direction"
+              :options="directionOptions"
+              size="small"
+              clearable
+              placeholder="签收早晚不限"
+              aria-label="签收早晚"
+            />
+            <div class="flex items-center gap-2">
+              <NInputNumber v-model:value="draftDifference.min" :min="0" :precision="0" size="small" placeholder="最少天数" aria-label="最少天数" />
+              <span>–</span>
+              <NInputNumber v-model:value="draftDifference.max" :min="0" :precision="0" size="small" placeholder="最多天数" aria-label="最多天数" />
+            </div>
+            <span v-if="invalidDifference" class="text-xs text-red-500">最少天数不能大于最多天数</span>
+            <NSpace justify="end">
+              <NButton size="small" quaternary @click="applyDifferenceFilter(true)">清除</NButton>
+              <NButton size="small" type="primary" :disabled="invalidDifference" @click="applyDifferenceFilter()">应用</NButton>
+            </NSpace>
+          </div>
+        </NPopover>
+        <NButton
+          size="small"
+          :loading="recalculating"
+          :disabled="batching != null || reviewingId != null"
+          @click="recalculateCarrierDeliveries"
+        >重算签收</NButton>
+        <NButton size="small" :loading="loading" :disabled="recalculating" @click="load">刷新</NButton>
       </div>
     </div>
 
@@ -457,11 +573,11 @@ onMounted(() => {
           <NButton
             size="small"
             type="primary"
-            :loading="batching === 'use_expected_delivery'"
+            :loading="batching === 'approve'"
             :disabled="batching != null || reviewingId != null"
-            @click="confirmBatchReview('use_expected_delivery')"
+            @click="confirmBatchReview('approve')"
           >
-            采用预计送仓
+            采用推荐
           </NButton>
           <NButton
             size="small"
@@ -469,7 +585,7 @@ onMounted(() => {
             :disabled="batching != null || reviewingId != null"
             @click="confirmBatchReview('use_signed_track')"
           >
-            签收节点
+            采用对照
           </NButton>
           <NButton
             size="small"
@@ -490,7 +606,7 @@ onMounted(() => {
         v-else-if="!total && !loading"
         class="shrink-0 px-4 py-12 text-center text-sm text-[var(--color-muted)]"
       >
-        暂无待审批的签收时间
+        {{ differenceLabel || filterCarrier ? '没有符合筛选条件的待审批运单' : '暂无待审批的签收时间' }}
       </div>
       <div v-else class="tracking-approval-table-wrap min-h-0 flex-1 overflow-hidden">
         <NDataTable
@@ -534,8 +650,8 @@ onMounted(() => {
     >
       <div v-if="manualRow" class="space-y-3">
         <dl class="grid grid-cols-2 gap-2 text-sm tabular-nums">
-          <div><dt class="text-[var(--color-muted)]">预计送仓</dt><dd>{{ formatTime(manualRow.candidateValue) }}</dd></div>
-          <div><dt class="text-[var(--color-muted)]">签收节点</dt><dd>{{ formatTime(manualRow.compareValue) }}</dd></div>
+          <div><dt class="text-[var(--color-muted)]">推荐</dt><dd>{{ formatTime(manualRow.candidateValue) }}</dd></div>
+          <div><dt class="text-[var(--color-muted)]">当前签收</dt><dd>{{ formatTime(manualRow.deliveredTime) }}</dd></div>
         </dl>
         <NDatePicker v-model:value="manualAt" type="datetime" clearable format="yyyy-MM-dd HH:mm:ss" />
       </div>
@@ -560,23 +676,29 @@ onMounted(() => {
 <style scoped>
 .tracking-approval-filters {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  grid-template-columns: max-content minmax(0, 1fr) repeat(3, max-content);
   align-items: center;
   gap: 0.5rem;
-  width: min(100%, 17rem);
+  width: min(100%, 33rem);
 }
 
 .tracking-approval-filters--masked {
-  grid-template-columns: repeat(3, max-content);
+  grid-template-columns: repeat(5, max-content);
   width: auto;
+}
+
+@media (max-width: 720px) {
+  .tracking-approval-filters {
+    display: flex;
+    flex-wrap: wrap;
+  }
+  .tracking-approval-filters :deep(.n-select) {
+    flex: 1 1 9rem;
+  }
 }
 
 .tracking-approval-table-wrap {
   min-height: 200px;
-}
-
-.tracking-approval-table :deep(.n-data-table-th) {
-  font-size: 12px;
 }
 
 .tracking-approval-table :deep(.n-data-table-wrapper) {

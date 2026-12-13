@@ -9,6 +9,7 @@ export const NON_MILESTONE_ROUTE_STATUS = new Set(['INFO'])
 /** 运单列表状态徽章：明细状态色调（与 CSS `shipment-status-badge--*` 对应） */
 export const ROUTE_STATUS_BADGE_TONE: Record<string, string> = {
   WAREHOUSE_IN: 'sky',
+  WAREHOUSE_OUT: 'indigo',
   EXPORT_CUSTOMS_RELEASE: 'teal',
   EXPORT_CUSTOMS_EXCEPTION: 'error',
   DEPARTED_POL: 'indigo',
@@ -25,6 +26,7 @@ export const ROUTE_STATUS_BADGE_TONE: Record<string, string> = {
 export const ROUTE_STATUS_LABEL_ZH: Record<string, string> = {
   INFO: '信息传递',
   WAREHOUSE_IN: '入库',
+  WAREHOUSE_OUT: '出库',
   EXPORT_CUSTOMS_RELEASE: '出口海关放行',
   EXPORT_CUSTOMS_EXCEPTION: '出口海关异常',
   DEPARTED_POL: '离开起运港',
@@ -41,6 +43,7 @@ export const ROUTE_STATUS_LABEL_ZH: Record<string, string> = {
 export const ROUTE_STATUS_DPS_TO_LOCAL: Record<string, string> = {
   '100': 'INFO',
   '202': 'WAREHOUSE_IN',
+  '203': 'WAREHOUSE_OUT',
   '205': 'EXPORT_CUSTOMS_RELEASE',
   '206': 'EXPORT_CUSTOMS_EXCEPTION',
   '301': 'DEPARTED_POL',

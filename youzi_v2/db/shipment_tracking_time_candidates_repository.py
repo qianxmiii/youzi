@@ -8,9 +8,16 @@ from typing import Any
 
 from .connection import Database
 from .datetime_util import now_str
-from .shipment_tracking_time_candidates_table import TABLE_NAME
+from .shipment_tracking_time_candidates_table import PENDING_REVIEW_SQL, SOURCE_CARRIER_DELIVERY, TABLE_NAME
 
 CARRIER_CODES_TABLE = "carrier_codes"
+_DATE_DIFFERENCE = (
+    "CAST(julianday(substr(TRIM(CASE "
+    f"WHEN c.recommended_source = '{SOURCE_CARRIER_DELIVERY}' AND c.compare_value = '' "
+    "THEN s.delivered_time ELSE c.compare_value END), 1, 10)) "
+    "- julianday(substr(TRIM(c.candidate_value), 1, 10)) AS INTEGER)"
+)
+_DATE_DIRECTIONS = {"earlier": "<", "same": "=", "later": ">"}
 
 
 def _optional(row: sqlite3.Row, key: str, default: Any = "") -> Any:
@@ -33,7 +40,7 @@ def _row_to_api(row: sqlite3.Row) -> dict[str, Any]:
         "compareSourceTrackTime": _optional(row, "compare_source_track_time"),
         "compareSourceTrackDesc": _optional(row, "compare_source_track_desc"),
         "confidence": row["confidence"],
-        "reviewStatus": row["review_status"],
+        "reviewStatus": _optional(row, "_effective_review_status", row["review_status"]),
         "reviewReason": row["review_reason"],
         "applied": bool(row["applied"]),
         "createdTime": row["created_time"],
@@ -54,9 +61,12 @@ class ShipmentTrackingTimeCandidatesRepository:
         with self._database.lock:
             rows = self._conn.execute(
                 f"""
-                SELECT * FROM {TABLE_NAME}
-                WHERE shipment_id = ?
-                ORDER BY field_name
+                SELECT c.*,
+                    CASE WHEN c.review_status = 'pending_review' AND NOT ({PENDING_REVIEW_SQL})
+                         THEN 'auto_confirmed' ELSE c.review_status END AS _effective_review_status
+                FROM {TABLE_NAME} c LEFT JOIN shipments s ON s.id = c.shipment_id
+                WHERE c.shipment_id = ?
+                ORDER BY c.field_name
                 """,
                 (sid,),
             ).fetchall()
@@ -68,15 +78,30 @@ class ShipmentTrackingTimeCandidatesRepository:
         limit: int = 50,
         offset: int = 0,
         carrier_code: str | None = None,
+        shipment_no: str | None = None,
+        date_direction: str | None = None,
+        min_difference_days: int | None = None,
+        max_difference_days: int | None = None,
     ) -> dict[str, Any]:
         limit = max(1, min(limit, 500))
         offset = max(0, offset)
         carrier = (carrier_code or "").strip() or None
-        where = "c.review_status = 'pending_review'"
+        where = PENDING_REVIEW_SQL
         params: list[Any] = []
+        if shipment_no and shipment_no.strip():
+            where += " AND s.shipment_no = ?"
+            params.append(shipment_no.strip())
         if carrier:
             where += " AND TRIM(s.carrier_code) = ?"
             params.append(carrier)
+        if date_direction in _DATE_DIRECTIONS:
+            where += f" AND {_DATE_DIFFERENCE} {_DATE_DIRECTIONS[date_direction]} 0"
+        if min_difference_days is not None:
+            where += f" AND ABS({_DATE_DIFFERENCE}) >= ?"
+            params.append(min_difference_days)
+        if max_difference_days is not None:
+            where += f" AND ABS({_DATE_DIFFERENCE}) <= ?"
+            params.append(max_difference_days)
         with self._database.lock:
             total = self._conn.execute(
                 f"""
@@ -89,7 +114,7 @@ class ShipmentTrackingTimeCandidatesRepository:
             rows = self._conn.execute(
                 f"""
                 SELECT c.*, s.shipment_no, s.carrier_code, s.expected_delivery_time,
-                    s.delivered_time,
+                    s.delivered_time, {_DATE_DIFFERENCE} AS date_difference_days,
                     COALESCE(
                         NULLIF(TRIM(crc.name_zh), ''),
                         NULLIF(TRIM(crc_by_id.name_zh), '')
@@ -101,7 +126,7 @@ class ShipmentTrackingTimeCandidatesRepository:
                     AND TRIM(COALESCE(s.carrier_code, '')) != ''
                     AND s.carrier_code = crc_by_id.carrier_id
                 WHERE {where}
-                ORDER BY c.updated_time DESC
+                ORDER BY c.updated_time DESC, c.id DESC
                 LIMIT ? OFFSET ?
                 """,
                 [*params, limit, offset],
@@ -110,6 +135,7 @@ class ShipmentTrackingTimeCandidatesRepository:
         for row in rows:
             item = _row_to_api(row)
             item["shipmentNo"] = row["shipment_no"]
+            item["dateDifferenceDays"] = row["date_difference_days"]
             if "carrier_code" in row.keys():
                 item["carrierCode"] = (row["carrier_code"] or "").strip() or None
             if "_carrier_name_zh" in row.keys():
@@ -145,6 +171,7 @@ class ShipmentTrackingTimeCandidatesRepository:
         review_status: str = "auto_confirmed",
         review_reason: str = "",
         applied: bool = False,
+        commit: bool = True,
     ) -> dict[str, Any]:
         sid = shipment_id.strip()
         fname = field_name.strip().lower()
@@ -234,7 +261,8 @@ class ShipmentTrackingTimeCandidatesRepository:
                         now,
                     ),
                 )
-            self._conn.commit()
+            if commit:
+                self._conn.commit()
             row = self._conn.execute(
                 f"SELECT * FROM {TABLE_NAME} WHERE id = ?", (rid,)
             ).fetchone()
@@ -256,6 +284,7 @@ class ShipmentTrackingTimeCandidatesRepository:
         review_reason: str = "",
         applied: bool | None = None,
         candidate_value: str | None = None,
+        commit: bool = True,
     ) -> dict[str, Any] | None:
         cid = candidate_id.strip()
         now = now_str()
@@ -278,7 +307,8 @@ class ShipmentTrackingTimeCandidatesRepository:
                 f"UPDATE {TABLE_NAME} SET {', '.join(sets)} WHERE id = ?",
                 params,
             )
-            self._conn.commit()
+            if commit:
+                self._conn.commit()
             updated = self._conn.execute(
                 f"SELECT * FROM {TABLE_NAME} WHERE id = ?", (cid,)
             ).fetchone()

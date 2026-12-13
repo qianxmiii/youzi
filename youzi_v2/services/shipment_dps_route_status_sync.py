@@ -1,4 +1,4 @@
-"""按 waybillId 拉取 DPS 明细状态轨迹，回写 route_status（轻量，非整单）。"""
+"""按 waybillId 拉取 DPS 节点，同步内部轨迹和明细状态。"""
 
 from __future__ import annotations
 from .sync_coordination import (
@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..db.datetime_util import normalize_tracking_time
+from ..db.shipment_order_status import DPS_ROUTE_SYNC_EXCLUDED_STATUSES
 from ..db.shipment_route_status import map_dps_route_status
 from ..db.shipment_sla import (
     SLA_DELIVERED_ROUTE_STATUS,
@@ -19,10 +20,14 @@ from ..db.shipment_sla import (
     SLA_FIELD_WAREHOUSE_IN_TIME,
 )
 from ..db.shipments_repository import ShipmentsRepository
+from ..db.shipment_tracking_time_candidates_repository import ShipmentTrackingTimeCandidatesRepository
+from ..db.tracking_logs_repository import TrackingLogsRepository
 from .dps_waybill_route_info import query_waybill_route_info
-from .bills_of_lading import record_customs_nodes
+from .bills_of_lading import record_bill_route_nodes
+from .logistics_tracking import latest_from_logs
 from .shipment_route_status_exception import apply_customs_exception_from_route_status
 from .shipment_sla_scan import maybe_resolve_alerts_after_delivery
+from .tracking_time_writeback import recalculate_for_shipment
 
 LogFn = Callable[[str], None]
 
@@ -119,12 +124,12 @@ def sync_route_status_by_waybill_ids(
     shipment_nos: list[str] | None = None,
     *,
     log: LogFn | None = None,
+    removed_node: tuple[str, str | None, str] | None = None,
 ) -> dict[str, Any]:
     """
-    对本地已有 waybill_id 的运单调用 config 中的明细状态接口，更新 route_status，
-    并联动清关异常；可回写预计送仓。**不**写入 `latest_tracking_*`（该字段仅由内部轨迹同步维护）。
+    对本地已有 waybill_id 的运单拉取明细节点，同步完整轨迹、明细状态和阶段时间。
 
-    shipment_nos 为 None / 空：同步全部有 waybill_id 的运单。
+    shipment_nos 为 None / 空时，跳过已签收和已取消运单。
     """
 
     def out(msg: str) -> None:
@@ -134,7 +139,7 @@ def sync_route_status_by_waybill_ids(
     if shipment_nos:
         nos = list(dict.fromkeys(n.strip() for n in shipment_nos if n and n.strip()))
     else:
-        nos = shipments_repo.list_shipment_nos_with_waybill_id()
+        nos = shipments_repo.list_shipment_nos_for_dps_route_sync()
     nos = pending_rows(lambda ids: ids if ids is not None else nos, lambda sn: sn)
     total = len(nos)
     updated = 0
@@ -147,6 +152,9 @@ def sync_route_status_by_waybill_ids(
     customs_closed = 0
     errors: list[str] = []
     not_local = 0
+    database = shipments_repo._database
+    tracking_repo = TrackingLogsRepository(database)
+    candidates_repo = ShipmentTrackingTimeCandidatesRepository(database)
 
     out(f"[DPS明细状态] 开始，共 {total} 单")
 
@@ -160,6 +168,11 @@ def sync_route_status_by_waybill_ids(
                 errors.append(f"{sn}: 本地无此运单")
             continue
 
+        status = (ship.get("statusCode") or "").strip().upper()
+        if not shipment_nos and status in DPS_ROUTE_SYNC_EXCLUDED_STATUSES:
+            unchanged += 1
+            continue
+
         waybill_id = _opt_str(ship.get("waybillId"))
         if not waybill_id:
             skipped_no_waybill += 1
@@ -168,6 +181,8 @@ def sync_route_status_by_waybill_ids(
 
         try:
             nodes = query_waybill_route_info(config_path, waybill_id)
+            if removed_node and any(str(node.get("id") or "").strip() == removed_node[0] for node in nodes):
+                raise ValueError("DPS 轨迹仍在刷新，请稍后核对删除结果")
         except DpsAuthorizationExpired:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -178,12 +193,30 @@ def sync_route_status_by_waybill_ids(
             out(f"[DPS明细状态] 失败 {sn}: {exc}")
             continue
 
-        if not nodes:
+        if not nodes and not removed_node:
             empty += 1
             out(f"[DPS明细状态] {sn} 接口无节点")
             continue
 
-        record_customs_nodes(shipments_repo._database, sn, nodes)
+        tracking_changed = tracking_repo.reconcile_dps_nodes(sn, nodes, waybill_id=waybill_id)
+        logs = tracking_repo.list_tracking_pairs(sn)
+        latest_time, latest_desc = latest_from_logs(logs)
+        if logs and not latest_desc and any(not _opt_str(node.get("id")) for node in nodes):
+            # 只有入库占位文案且缺少节点 ID，不能据此清空已有摘要。
+            latest_time = ship.get("latestTrackingTime") or ""
+            latest_desc = ship.get("latestTrackingDesc") or ""
+        summary_changed = bool(logs) and (
+            len(logs) != ship.get("trackingLogCount")
+            or latest_time != (ship.get("latestTrackingTime") or "")
+            or latest_desc != (ship.get("latestTrackingDesc") or "")
+        )
+        if tracking_changed or summary_changed:
+            recalculate_for_shipment(database, shipment_no=sn, candidates_repo=candidates_repo, log=out)
+            shipments_repo.update_internal_tracking_summary(
+                sn, latest_time, latest_desc, log_count=len(logs),
+            )
+            ship = shipments_repo.get_by_shipment_no(sn) or ship
+
         route_status, milestone_node = pick_latest_milestone_from_nodes(nodes)
         latest = pick_latest_node(nodes) or {}
         prev_route = _opt_str(ship.get("routeStatus"))
@@ -191,8 +224,39 @@ def sync_route_status_by_waybill_ids(
 
         if route_status and route_status != prev_route:
             patch["route_status"] = route_status
+        elif removed_node and not route_status and prev_route and prev_route == removed_node[1]:
+            patch["route_status"] = None
 
-        for field, time_val in extract_route_milestone_times(nodes).items():
+        if removed_node:
+            _, removed_status, removed_time = removed_node
+            if removed_status and removed_time:
+                with database.lock, database.conn:
+                    database.conn.execute(
+                        """DELETE FROM shipment_bill_milestones
+                           WHERE shipment_no = ? AND route_status = ? AND node_time = ?""",
+                        (sn, removed_status, removed_time),
+                    )
+                    customs = {
+                        "EXPORT_CUSTOMS_EXCEPTION": ("export", "inspection"),
+                        "EXPORT_CUSTOMS_RELEASE": ("export", "released"),
+                        "IMPORT_CUSTOMS_EXCEPTION": ("import", "inspection"),
+                        "IMPORT_CUSTOMS_RELEASE": ("import", "released"),
+                    }.get(removed_status)
+                    if customs:
+                        database.conn.execute(
+                            """DELETE FROM shipment_customs_nodes
+                               WHERE shipment_no = ? AND phase = ? AND status = ? AND node_time = ?""",
+                            (sn, *customs, removed_time),
+                        )
+
+        record_bill_route_nodes(database, sn, nodes)
+        milestone_times: dict[str, str | None] = dict(extract_route_milestone_times(nodes))
+        if removed_node:
+            removed_field = _ROUTE_MILESTONE_TIME_FIELDS.get(removed_node[1] or "")
+            if removed_field and removed_field not in milestone_times:
+                milestone_times[removed_field] = None
+
+        for field, time_val in milestone_times.items():
             camel = {
                 SLA_FIELD_WAREHOUSE_IN_TIME: "routeWarehouseInTime",
                 SLA_FIELD_ARRIVED_POD_TIME: "routeArrivedPodTime",
@@ -200,7 +264,8 @@ def sync_route_status_by_waybill_ids(
                 SLA_FIELD_LAST_MILE_HANDOVER_TIME: "routeLastMileHandoverTime",
                 SLA_FIELD_TRACK_SIGNED_TIME: "routeTrackSignedTime",
             }[field]
-            if time_val != _opt_str(ship.get(camel)):
+            previous_time = _opt_str(ship.get(camel))
+            if time_val != previous_time and (time_val is not None or (removed_node and previous_time == removed_node[2])):
                 patch[field] = time_val
 
         for field, time_val in extract_atd_ata_from_nodes(nodes).items():
@@ -210,14 +275,21 @@ def sync_route_status_by_waybill_ids(
             if time_val != _opt_str(ship.get(api_key)):
                 patch[field] = time_val
 
-        edd = _opt_str(
+        node_expected = _opt_str(
             (milestone_node or {}).get("estimatedDeliveryDate")
         ) or _opt_str(latest.get("estimatedDeliveryDate"))
-        if edd and edd != _opt_str(ship.get("expectedDeliveryTime")):
-            patch["expected_delivery_time"] = edd
+        expected_from_tracking = next(
+            (candidate["candidateValue"] for candidate in candidates_repo.list_for_shipment(ship["id"])
+             if candidate["fieldName"] == "expected_delivery_time"),
+            None,
+        )
+        expected = expected_from_tracking or node_expected
+        if expected and expected != _opt_str(ship.get("expectedDeliveryTime")):
+            patch["expected_delivery_time"] = expected
 
         if patch:
             shipments_repo.update_row(ship["id"], patch)
+        if patch or tracking_changed or summary_changed:
             updated += 1
             out(
                 f"[DPS明细状态] {sn} waybillId={waybill_id} "
@@ -226,7 +298,7 @@ def sync_route_status_by_waybill_ids(
         else:
             unchanged += 1
 
-        route_for_exc = route_status or prev_route
+        route_for_exc = patch.get("route_status", route_status or prev_route)
         exc_result = apply_customs_exception_from_route_status(
             shipments_repo._database,
             sn,

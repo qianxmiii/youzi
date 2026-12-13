@@ -27,7 +27,7 @@ def route_options(repo):
             SELECT code, name_zh, dps_status
             FROM shipment_route_status_codes
             WHERE is_active = 1 OR (code = 'INFO' AND dps_status = '100')
-            ORDER BY CASE WHEN code = 'INFO' AND dps_status = '100' THEN 1 ELSE 0 END, sort_order, code
+            ORDER BY CASE WHEN code = 'INFO' AND dps_status = '100' THEN 0 ELSE 1 END, sort_order, code
             """
         ).fetchall()
     return [{'code': row['code'], 'label': row['name_zh'], 'value': str(row['dps_status']).strip()}

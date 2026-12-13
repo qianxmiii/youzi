@@ -20,6 +20,7 @@ from .carrier_batch_schedule import (
 from .shipment_group_alerts import evaluate_groups_after_tracking_sync
 from .shipment_sla_scan import evaluate_sla_after_tracking_sync
 from .sync_log import make_sync_logger
+from .tracking_time_writeback import recalculate_for_shipment
 from ..carrier_tracking_entry import latest_from_logs
 from ..last_mile_tracking import is_conwest_tracking_number, resolve_conwest_writeback
 from .carrier_vendors import (
@@ -306,8 +307,20 @@ def sync_carrier_tracking(
                 v_stat["newLogs"] += inserted
 
                 summary_same = latest_time == stored_time and latest_desc == stored_desc
+                writeback = (
+                    recalculate_for_shipment(
+                        shipments_repo._database, shipment_no=sn, carrier_only=True, log=out_log,
+                    )
+                    if logs else {}
+                )
+                signed_written = "signed_time" in writeback.get("applied", [])
                 if unchanged and summary_same:
-                    skipped += 1
+                    if signed_written:
+                        updated += 1
+                        updated_shipment_nos.append(sn)
+                        v_stat["updated"] += 1
+                    else:
+                        skipped += 1
                     continue
 
                 if deleted:
@@ -379,6 +392,7 @@ def sync_carrier_tracking(
         "notFound": not_found + unassigned,
         "logCount": log_count,
         "errors": list(dict.fromkeys(errors))[:20],
+        "errorCount": len(errors),
         "batchSize": BATCH_SIZE,
         "batches": sum(v["batches"] for v in vendor_stats.values()),
         "unassigned": unassigned,

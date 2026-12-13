@@ -1,9 +1,11 @@
-"""根据内部轨迹重算候选时间并回写运单字段。"""
+"""根据轨迹重算候选时间并回写运单字段。"""
 
 from __future__ import annotations
 
 from typing import Any, Callable
 
+from ..carrier_delivery_evidence import carrier_delivery_candidates
+from ..db.carrier_tracking_logs_table import TABLE_NAME as CARRIER_TRACKING_TABLE
 from ..db.connection import Database
 from ..db.datetime_util import normalize_tracking_time, now_str
 from ..db.internal_tracking_logs_table import TABLE_NAME as INTERNAL_TRACKING_TABLE
@@ -11,6 +13,12 @@ from ..db.shipment_tracking_time_candidates_repository import (
     ShipmentTrackingTimeCandidatesRepository,
 )
 from ..db.shipment_tracking_time_candidates_table import TABLE_NAME as CANDIDATES_TABLE
+from ..db.shipment_tracking_time_candidates_table import (
+    PENDING_REVIEW_SQL,
+    SOURCE_CARRIER_DELIVERY,
+    same_tracking_timestamp_sql,
+)
+from ..db.shipment_tracking_numbers_repository import ShipmentTrackingNumbersRepository
 from ..db.shipments_table import TABLE_NAME as SHIPMENTS_TABLE
 from ..tracking_time_parser import (
     ParsedTimeCandidate,
@@ -148,6 +156,7 @@ def _apply_signed_time_with_review(
     *,
     signed: ParsedTimeCandidate,
     expected: ParsedTimeCandidate | None,
+    expected_matches_current: bool,
     shipment_updates: dict[str, str],
     applied_fields: list[str],
     pending_review: list[str],
@@ -170,6 +179,18 @@ def _apply_signed_time_with_review(
         )
         shipment_updates[SHIPMENT_COLUMN_MAP["signed_time"]] = signed.candidate_value
         applied_fields.append("signed_time")
+        return
+
+    if expected_matches_current:
+        _upsert_signed_candidate(
+            repo,
+            shipment_id,
+            recommended=expected,
+            compare=signed,
+            review_status="auto_confirmed",
+            review_reason="当前签收时间已与预计送仓一致",
+            applied=True,
+        )
         return
 
     if same_calendar_date(signed.candidate_value, expected.candidate_value):
@@ -198,6 +219,158 @@ def _apply_signed_time_with_review(
     pending_review.append("signed_time")
 
 
+def _carrier_signed_candidates(
+    database: Database, shipment, *, expected: ParsedTimeCandidate | None = None
+) -> list[ParsedTimeCandidate]:
+    carrier = (shipment["carrier_code"] or "").strip()
+    if not carrier:
+        return []
+    sn = str(shipment["shipment_no"])
+    rows = database.conn.execute(
+        f"""
+        SELECT id, tracking_time, tracking_desc FROM {CARRIER_TRACKING_TABLE}
+        WHERE shipment_no = ? AND carrier_code = ?
+        ORDER BY datetime(tracking_time) DESC, created_time DESC, id DESC
+        """,
+        (sn, carrier),
+    ).fetchall()
+    if not rows:
+        return []
+    numbers = ShipmentTrackingNumbersRepository(database).list_by_shipment_no(sn)
+    main = (shipment["tracking_number"] or "").strip()
+    tracking_numbers = {row["trackingNumber"] for row in numbers}
+    if main:
+        tracking_numbers.add(main)
+    if expected:
+        expected_time = expected.candidate_value
+    else:
+        recorded_expected = database.conn.execute(
+            f"""
+            SELECT candidate_value FROM {CANDIDATES_TABLE}
+            WHERE shipment_id = ? AND field_name = 'expected_delivery_time'
+            """,
+            (shipment["id"],),
+        ).fetchone()
+        expected_time = (
+            (recorded_expected["candidate_value"] if recorded_expected else None)
+            or shipment["expected_delivery_time"]
+        )
+    return carrier_delivery_candidates(
+        rows, multiple_tracking_numbers=len(tracking_numbers) > 1,
+        expected_delivery_time=expected_time,
+    )
+
+
+def _apply_carrier_signed_time(
+    repo: ShipmentTrackingTimeCandidatesRepository,
+    shipment_id: str,
+    candidates: list[ParsedTimeCandidate],
+    current_signed: str,
+    shipment_updates: dict[str, str],
+    applied_fields: list[str],
+    pending_review: list[str],
+) -> None:
+    recommended = candidates[0]
+    alternate = candidates[1] if len(candidates) > 1 else None
+    matches_current = same_calendar_date(current_signed, recommended.candidate_value)
+    compare_value = alternate.candidate_value if alternate else ""
+    compare_desc = alternate.source_track_desc if alternate else ""
+    reason = ""
+    if alternate:
+        dates = "、".join(sorted(item.candidate_value[:10] for item in candidates))
+        reason = f"承运商轨迹报告了不同的签收日期：{dates}"
+    elif current_signed and not matches_current:
+        reason = f"承运商签收日期与当前签收日期 {normalize_tracking_time(current_signed)[:10]} 不同"
+
+    if reason:
+        previous = next(
+            (row for row in repo.list_for_shipment(shipment_id) if row["fieldName"] == "signed_time"),
+            None,
+        )
+        if (
+            previous
+            and previous["reviewStatus"] in {"manual_approved", "manual_rejected"}
+            and previous["recommendedSource"] == SOURCE_CARRIER_DELIVERY
+            and previous["candidateValue"] == recommended.candidate_value
+            and previous["compareValue"] == compare_value
+            and previous["sourceTrackDesc"] == recommended.source_track_desc
+            and previous["compareSourceTrackDesc"] == compare_desc
+            and previous["reviewReason"] == reason
+        ):
+            return
+
+    repo.upsert_candidate(
+        shipment_id,
+        field_name="signed_time",
+        candidate_value=recommended.candidate_value,
+        recommended_source=SOURCE_CARRIER_DELIVERY,
+        source_track_id=recommended.source_track_id,
+        source_track_time=recommended.source_track_time,
+        source_track_desc=recommended.source_track_desc,
+        compare_value=compare_value,
+        compare_source=SOURCE_CARRIER_DELIVERY if alternate else "",
+        compare_source_track_id=alternate.source_track_id if alternate else "",
+        compare_source_track_time=alternate.source_track_time if alternate else "",
+        compare_source_track_desc=compare_desc,
+        review_status="pending_review" if reason else "auto_confirmed",
+        review_reason=reason,
+        applied=not reason,
+        commit=False,
+    )
+    if reason:
+        pending_review.append("signed_time")
+    elif not current_signed:
+        shipment_updates["delivered_time"] = recommended.candidate_value
+        applied_fields.append("signed_time")
+
+
+def recalculate_pending_carrier_deliveries(database: Database) -> dict[str, int]:
+    """用已保存的承运商轨迹重算待审批运单，包括已签收的历史运单。"""
+    from .shipment_sla_scan import maybe_resolve_alerts_after_delivery
+
+    repo = ShipmentTrackingTimeCandidatesRepository(database)
+    filled: list[tuple[str, str]] = []
+    matched = 0
+    conflicts = 0
+    with database.lock, database.conn:
+        database.conn.execute("BEGIN IMMEDIATE")
+        shipments = database.conn.execute(
+            f"""
+            SELECT s.id, s.shipment_no, s.carrier_code, s.tracking_number,
+                   s.delivered_time, s.expected_delivery_time
+            FROM {CANDIDATES_TABLE} c JOIN {SHIPMENTS_TABLE} s ON s.id = c.shipment_id
+            WHERE c.field_name = 'signed_time' AND {PENDING_REVIEW_SQL}
+            """
+        ).fetchall()
+        for shipment in shipments:
+            evidence = _carrier_signed_candidates(database, shipment)
+            if not evidence:
+                continue
+            sid = str(shipment["id"])
+            updates: dict[str, str] = {}
+            pending: list[str] = []
+            _apply_carrier_signed_time(
+                repo, sid, evidence, (shipment["delivered_time"] or "").strip(),
+                updates, [], pending,
+            )
+            if pending:
+                conflicts += 1
+            elif updates:
+                _apply_shipment_fields(database.conn, sid, updates)
+                filled.append((sid, str(shipment["shipment_no"])))
+            else:
+                matched += 1
+
+    for sid, sn in filled:
+        maybe_resolve_alerts_after_delivery(database, sid, shipment_no=sn)
+    return {
+        "checked": len(shipments),
+        "filled": len(filled),
+        "matched": matched,
+        "conflicts": conflicts,
+    }
+
+
 def recalculate_for_shipment(
     database: Database,
     *,
@@ -205,6 +378,7 @@ def recalculate_for_shipment(
     shipment_no: str | None = None,
     candidates_repo: ShipmentTrackingTimeCandidatesRepository | None = None,
     log: LogFn | None = None,
+    carrier_only: bool = False,
 ) -> dict[str, Any]:
     repo = candidates_repo or ShipmentTrackingTimeCandidatesRepository(database)
     applied_fields: list[str] = []
@@ -217,27 +391,51 @@ def recalculate_for_shipment(
 
         sid = str(shipment["id"])
         sn = str(shipment["shipment_no"])
-        track_rows = _load_internal_tracks(database.conn, sn)
-        tracks = tracks_from_rows(track_rows)
-        candidates = build_time_candidates(
-            tracks,
+        current_signed = (shipment["delivered_time"] or "").strip()
+        track_rows = [] if carrier_only else _load_internal_tracks(database.conn, sn)
+        candidates = {} if carrier_only else build_time_candidates(
+            tracks_from_rows(track_rows),
             shipment_created_time=str(shipment["created_time"] or ""),
         )
 
         shipment_updates: dict[str, str] = {}
         expected = candidates.get("expected_delivery_time")
+        carrier_signed = _carrier_signed_candidates(database, shipment, expected=expected)
+        keep_carrier_signed = bool(
+            current_signed
+            and not carrier_signed
+            and "signed_time" in candidates
+            and database.conn.execute(
+                f"""
+                SELECT 1 FROM {CANDIDATES_TABLE}
+                WHERE shipment_id = ? AND field_name = 'signed_time' AND recommended_source = ?
+                AND review_status IN ('auto_confirmed', 'manual_approved', 'manual_rejected')
+                """,
+                (sid, SOURCE_CARRIER_DELIVERY),
+            ).fetchone()
+        )
 
         for field_name, candidate in candidates.items():
+            if field_name == "signed_time" and (carrier_signed or keep_carrier_signed):
+                continue
             if candidate is None or not candidate.candidate_value:
                 repo.delete_field(sid, field_name)
                 continue
 
             if field_name == "signed_time":
+                expected_matches_current = bool(
+                    expected
+                    and database.conn.execute(
+                        f"SELECT {same_tracking_timestamp_sql('?', '?')}",
+                        (expected.candidate_value, shipment["delivered_time"]),
+                    ).fetchone()[0]
+                )
                 _apply_signed_time_with_review(
                     repo,
                     sid,
                     signed=candidate,
                     expected=expected,
+                    expected_matches_current=expected_matches_current,
                     shipment_updates=shipment_updates,
                     applied_fields=applied_fields,
                     pending_review=pending_review,
@@ -260,8 +458,13 @@ def recalculate_for_shipment(
                 shipment_updates[SHIPMENT_COLUMN_MAP[field_name]] = candidate.candidate_value
                 applied_fields.append(field_name)
 
-        _apply_shipment_fields(database.conn, sid, shipment_updates)
-        database.conn.commit()
+        with database.conn:
+            if carrier_signed:
+                _apply_carrier_signed_time(
+                    repo, sid, carrier_signed, current_signed,
+                    shipment_updates, applied_fields, pending_review,
+                )
+            _apply_shipment_fields(database.conn, sid, shipment_updates)
 
     existing_tn = ""
     try:
@@ -402,8 +605,6 @@ def approve_signed_time_candidate(
 ) -> dict[str, Any]:
     repo = ShipmentTrackingTimeCandidatesRepository(database)
     act = action.strip().lower()
-    if act == "approve":
-        act = "use_expected_delivery"
     if act not in REVIEW_ACTIONS:
         raise ValueError(
             "action 须为 use_expected_delivery、use_signed_track、manual 或 reject"
@@ -420,18 +621,24 @@ def approve_signed_time_candidate(
             raise ValueError("仅支持签收时间候选审批")
 
         shipment_id = str(row["shipment_id"])
+        is_carrier = row["recommended_source"] == SOURCE_CARRIER_DELIVERY
+        if act == "use_expected_delivery" and is_carrier:
+            raise ValueError("该记录请使用承运商签收日期或保留当前签收")
+        if is_carrier and row["review_status"] != "pending_review":
+            raise ValueError("该记录已处理，请刷新后查看")
+        evidence_reason = row["review_reason"] if is_carrier else ""
 
         if act == "reject":
             repo.mark_review(
                 candidate_id,
                 review_status="manual_rejected",
-                review_reason="人工拒绝，维持现状",
+                review_reason=evidence_reason or "人工拒绝，维持现状",
                 applied=False,
             )
             database.conn.commit()
             return {"action": "reject"}
 
-        if act == "use_expected_delivery":
+        if act in {"approve", "use_expected_delivery"}:
             value = (row["candidate_value"] or "").strip()
         elif act == "use_signed_track":
             keys = row.keys()
@@ -443,23 +650,28 @@ def approve_signed_time_candidate(
 
         if not value:
             raise ValueError("签收时间为空")
-        value = normalize_tracking_time(value)
-        repo.mark_review(
-            candidate_id,
-            review_status="manual_approved",
-            review_reason="",
-            applied=True,
-        )
-        database.conn.execute(
-            f"""
-            UPDATE {SHIPMENTS_TABLE}
-            SET delivered_time = ?, updated_time = ?
-            WHERE id = ?
-            """,
-            (value, now_str(), shipment_id),
-        )
-        database.conn.commit()
+        if not is_carrier or act == "manual":
+            value = normalize_tracking_time(value)
+        with database.conn:
+            repo.mark_review(
+                candidate_id,
+                review_status="manual_approved",
+                review_reason=evidence_reason,
+                applied=True,
+                commit=False,
+            )
+            database.conn.execute(
+                f"""
+                UPDATE {SHIPMENTS_TABLE}
+                SET delivered_time = ?, updated_time = ?
+                WHERE id = ?
+                """,
+                (value, now_str(), shipment_id),
+            )
         from .shipment_sla_scan import maybe_resolve_alerts_after_delivery
 
         maybe_resolve_alerts_after_delivery(database, shipment_id)
-        return {"action": act, "deliveredTime": value}
+        return {
+            "action": "use_expected_delivery" if act == "approve" and not is_carrier else act,
+            "deliveredTime": value,
+        }

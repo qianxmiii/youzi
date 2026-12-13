@@ -4,13 +4,16 @@ import CarrierVisibilityToggle from '@/components/common/CarrierVisibilityToggle
 import { ExternalLink, RefreshCw, Signpost } from 'lucide-vue-next'
 import { ICON_STROKE } from '@/constants/icons'
 import { NButton, NDrawer, NDrawerContent, useMessage } from 'naive-ui'
-import { computed, ref } from 'vue'
-import { getShipment, syncShipmentsRouteStatusFromDps } from '@/api/shipments'
+import { computed, ref, watch } from 'vue'
+import { getShipment, getShipmentTrackingMilestones, syncShipmentsRouteStatusFromDps } from '@/api/shipments'
+import BillShipmentTimeline from '@/components/shipments/BillShipmentTimeline.vue'
 import ShipmentExceptionHistory from '@/components/shipments/ShipmentExceptionHistory.vue'
 import ShipmentRouteAddModal from '@/components/shipments/ShipmentRouteAddModal.vue'
 import ShipmentTrackingPanel from '@/components/shipments/ShipmentTrackingPanel.vue'
+import ShipmentTransferCopyPopover from '@/components/shipments/ShipmentTransferCopyPopover.vue'
 import ShipmentTrackingTimeReview from '@/components/shipments/ShipmentTrackingTimeReview.vue'
 import VipStarBadge from '@/components/common/VipStarBadge.vue'
+import type { BillShipmentMilestones } from '@/constants/billMilestones'
 import {
   resolveShipmentListStatusDisplay,
   routeStatusLabelZh,
@@ -22,7 +25,7 @@ import {
 } from '@/constants/shipmentWorkspace'
 import type { Shipment } from '@/types/shipment'
 import type { CarrierTrackingLog } from '@/types/tracking'
-import { resolveLastMileTracking } from '@/utils/lastMileTracking'
+import { formatLastMileTooltip, resolveLastMileTracking } from '@/utils/lastMileTracking'
 
 const props = defineProps<{
   show: boolean
@@ -45,6 +48,38 @@ const trackingPanel = ref<InstanceType<typeof ShipmentTrackingPanel> | null>(nul
 const routeAddShow = ref(false)
 const routeAddShipments = ref<Shipment[]>([])
 const routeAddSource = ref<Pick<CarrierTrackingLog, 'trackingTime' | 'trackingDesc'> | null>(null)
+const milestones = ref<BillShipmentMilestones | null>(null)
+const milestonesLoading = ref(false)
+const milestonesError = ref(false)
+let milestonesRevision = 0
+
+async function loadMilestones() {
+  const revision = ++milestonesRevision
+  const shipmentId = props.shipment?.id
+  if (!props.show || !shipmentId) return
+  milestonesLoading.value = true
+  milestonesError.value = false
+  try {
+    const result = await getShipmentTrackingMilestones(shipmentId)
+    if (revision === milestonesRevision) milestones.value = result
+  } catch {
+    if (revision === milestonesRevision) milestonesError.value = true
+  } finally {
+    if (revision === milestonesRevision) milestonesLoading.value = false
+  }
+}
+
+watch([() => props.show, () => props.shipment?.id], () => {
+  milestones.value = null
+  milestonesLoading.value = false
+  milestonesError.value = false
+  void loadMilestones()
+}, { immediate: true })
+
+function shipmentUpdated(row: Shipment) {
+  emit('shipment-updated', row)
+  if (props.shipment?.id === row.id) void loadMilestones()
+}
 
 const showModel = computed({
   get: () => props.show,
@@ -53,24 +88,20 @@ const showModel = computed({
 
 const coarseStatusLabel: Record<string, string> = { ...SHIPMENT_STATUS_LABEL_ZH }
 
-const lastMile = computed(() =>
-  props.shipment ? resolveLastMileTracking(props.shipment) : null,
-)
-
 const transferNumber = computed(() => {
   const s = props.shipment
   if (!s) return null
-  const fromLastMile = lastMile.value?.number?.trim()
-  if (fromLastMile) return { number: fromLastMile, url: lastMile.value?.url ?? null }
+  const lastMile = resolveLastMileTracking(s)
+  if (lastMile) return { number: lastMile.number, url: lastMile.url, tooltip: formatLastMileTooltip(lastMile) }
   const tn = s.trackingNumber?.trim()
-  if (tn) return { number: tn, url: null }
+  if (tn) return { number: tn, url: null, tooltip: tn }
   return null
 })
 
 const packageCountText = computed(() => {
   const n = props.shipment?.ctns
   if (n == null) return '—'
-  return n === 1 ? '1 Package' : String(n) + ' Packages'
+  return String(n)
 })
 
 const carrierText = computed(() => {
@@ -132,7 +163,7 @@ async function syncRouteStatus() {
   try {
     const res = await syncShipmentsRouteStatusFromDps([s.shipmentNo])
     const next = await getShipment(s.id)
-    emit('shipment-updated', next)
+    shipmentUpdated(next)
     if (res.failed) {
       message.warning(res.errors?.[0] || '明细状态更新失败')
     } else if (res.missingWaybillId) {
@@ -166,7 +197,8 @@ async function refreshAfterRouteAdd() {
     trackingPanel.value?.reloadInternalTracking(),
   ])
   if (!props.show || props.shipment?.id !== shipmentId) return
-  if (shipmentResult.status === 'fulfilled') emit('shipment-updated', shipmentResult.value)
+  if (shipmentResult.status === 'fulfilled') shipmentUpdated(shipmentResult.value)
+  else void loadMilestones()
   if (shipmentResult.status === 'rejected' || trackingResult.status === 'rejected') {
     message.warning('轨迹抽屉刷新失败，可在新增路由弹窗重新回读')
   }
@@ -176,7 +208,7 @@ async function refreshAfterRouteAdd() {
 <template>
   <NDrawer
     v-model:show="showModel"
-    :width="520"
+    width="min(760px, 100vw)"
     placement="right"
     :auto-focus="false"
     :mask-closable="!routeAddShow"
@@ -225,16 +257,18 @@ async function refreshAfterRouteAdd() {
 
           <div v-if="transferNumber" class="transfer-row">
             <span class="transfer-label">转单号:</span>
-            <button
-              v-if="transferNumber.url"
-              type="button"
-              class="tracking-link tracking-link--clickable inline-flex items-center gap-1"
-              @click="openTrackUrl"
-            >
-              {{ transferNumber.number }}
-              <ExternalLink class="link-icon" :stroke-width="ICON_STROKE" aria-hidden="true" />
-            </button>
-            <span v-else class="transfer-value">{{ transferNumber.number }}</span>
+            <ShipmentTransferCopyPopover :text="transferNumber.tooltip">
+              <button
+                v-if="transferNumber.url"
+                type="button"
+                class="tracking-link tracking-link--clickable inline-flex items-center gap-1"
+                @click="openTrackUrl"
+              >
+                {{ transferNumber.number }}
+                <ExternalLink class="link-icon" :stroke-width="ICON_STROKE" aria-hidden="true" />
+              </button>
+              <span v-else class="transfer-value">{{ transferNumber.number }}</span>
+            </ShipmentTransferCopyPopover>
           </div>
 
           <div v-if="shipment.statusCode?.trim()" class="status-row">
@@ -249,11 +283,26 @@ async function refreshAfterRouteAdd() {
       </template>
 
       <div v-if="shipment" class="drawer-body">
+        <section class="drawer-section min-w-0" aria-label="运单进度">
+          <h3 class="mb-2 text-sm font-semibold">运单进度</h3>
+          <BillShipmentTimeline
+            v-if="milestones"
+            :key="shipment.id"
+            :shipment-no="shipment.shipmentNo"
+            :milestones="milestones"
+          />
+          <div v-if="milestonesError" role="alert" class="mt-1 flex items-center gap-2 text-xs text-secondary">
+            运单进度加载失败
+            <NButton size="tiny" text @click="loadMilestones">重试</NButton>
+          </div>
+          <p v-else-if="milestonesLoading && !milestones" role="status" class="text-xs text-secondary">正在加载运单进度…</p>
+        </section>
+
         <section class="drawer-section meta-section">
           <dl class="meta-list">
             <div class="meta-item meta-item--split">
               <div class="meta-split-cell">
-                <dt class="section-label">Package Count</dt>
+                <dt class="section-label">件数</dt>
                 <dd class="section-value">{{ packageCountText }}</dd>
               </div>
               <div class="meta-split-cell">
@@ -288,7 +337,7 @@ async function refreshAfterRouteAdd() {
           <ShipmentTrackingTimeReview
             :key="shipment.id + '-' + shipment.updatedTime"
             :shipment="shipment"
-            @updated="(row) => emit('shipment-updated', row)"
+            @updated="shipmentUpdated"
           />
           <ShipmentTrackingPanel
             ref="trackingPanel"
@@ -297,7 +346,7 @@ async function refreshAfterRouteAdd() {
             :shipment="shipment"
             mode="drawer"
             :initial-tab="initialTab || 'internal'"
-            @shipment-updated="(row) => emit('shipment-updated', row)"
+            @shipment-updated="shipmentUpdated"
           >
             <template #tracking-actions="{ syncing }">
               <NButton
@@ -317,10 +366,10 @@ async function refreshAfterRouteAdd() {
                 size="tiny"
                 secondary
                 :disabled="syncing || syncingRouteStatus"
-                :aria-label="`用 ${log.trackingTime || '该条'} 的承运商轨迹新增路由`"
+                :aria-label="`同步此路由 ${log.trackingTime || ''}`"
                 @click="openRouteAdd(log)"
               >
-                用此条新增
+                同步此路由
               </NButton>
             </template>
           </ShipmentTrackingPanel>
@@ -624,7 +673,7 @@ async function refreshAfterRouteAdd() {
 
 .drawer-section {
   border-bottom: 1px solid var(--color-border);
-  padding: 1.125rem 0 1.25rem;
+  padding: 0.75rem 0;
 }
 
 .section-label {
@@ -633,6 +682,10 @@ async function refreshAfterRouteAdd() {
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--color-muted);
+}
+
+.meta-section {
+  container-type: inline-size;
 }
 
 .meta-list {
@@ -658,6 +711,16 @@ async function refreshAfterRouteAdd() {
 
 .meta-split-cell {
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@container (min-width: 33rem) {
+  .meta-list {
+    display: grid;
+    grid-template-columns: 0.7fr 1.5fr 1fr 1.1fr;
+    gap: 0.75rem;
+  }
+  .meta-item--split { display: contents; }
 }
 
 .meta-carrier {

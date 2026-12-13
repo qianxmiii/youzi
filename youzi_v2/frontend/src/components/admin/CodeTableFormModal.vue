@@ -25,6 +25,7 @@ const props = defineProps<{
   hasExceptionPhaseFields?: boolean
   hasAmzPortRuleFields?: boolean
   initial: CodeTableRow | null
+  initialCode?: string
 }>()
 
 const emit = defineEmits<{
@@ -117,7 +118,7 @@ watch(
       form.isDefault = !!props.initial.isDefault
     } else {
       form.color = '#7c3aed'
-      form.code = ''
+      form.code = props.initialCode ?? ''
       form.nameZh = ''
       form.nameEn = ''
       form.sortOrder = 0

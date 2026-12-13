@@ -1,6 +1,8 @@
 import { api } from './client'
 
 export interface Channel {
+  shipmentCount?: number
+  ambiguousShipmentCount?: number
   code: string
   nameZh: string
   nameEn: string
@@ -54,11 +56,13 @@ export async function listChannels(params?: {
   search?: string
   country?: string
   category?: string
+  includeReferences?: boolean
   activeOnly?: boolean
   limit?: number
   offset?: number
 }): Promise<ChannelListResponse> {
   const q: Record<string, string | number | boolean> = {}
+  if (params?.includeReferences) q.includeReferences = true
   if (params?.search) q.search = params.search
   if (params?.country) q.country = params.country
   if (params?.category) q.category = params.category

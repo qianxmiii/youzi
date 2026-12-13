@@ -11,6 +11,7 @@ from .channel_seeds import CHANNEL_CATEGORIES
 from .code_tables import list_code_tables
 from .shipment_exception_phase import DEFAULT_EXCEPTION_PHASE, normalize_exception_phase
 from .connection import Database
+from .code_references import add_shipment_counts, shipment_references
 from .datetime_util import now_str
 from .shipments_repository import ShipmentsRepository
 
@@ -138,7 +139,9 @@ class CodeTablesRepository:
         self,
         table: str,
         *,
+        include_references: bool = False,
         search: str | None = None,
+        active_only: bool | None = None,
         limit: int = 200,
         offset: int = 0,
     ) -> dict[str, Any]:
@@ -147,22 +150,21 @@ class CodeTablesRepository:
         offset = max(0, offset)
         conditions: list[str] = []
         params: list[Any] = []
+        if active_only is not None:
+            conditions.append("is_active = ?")
+            params.append(int(active_only))
         if search and search.strip():
             q = f"%{search.strip()}%"
-            if t == "carrier_codes":
-                conditions.append(
-                    "(code LIKE ? OR name_zh LIKE ? OR name_en LIKE ? OR carrier_id LIKE ?)"
-                )
-                params.extend([q, q, q, q])
-            elif t == "channel_codes":
-                conditions.append(
-                    "(code LIKE ? OR name_zh LIKE ? OR name_en LIKE ?"
-                    " OR country LIKE ? OR note LIKE ? OR dps_channel_name LIKE ?)"
-                )
-                params.extend([q, q, q, q, q, q])
-            else:
-                conditions.append("(code LIKE ? OR name_zh LIKE ? OR name_en LIKE ?)")
-                params.extend([q, q, q])
+            extra_fields = {
+                "carrier_codes": ("carrier_id",),
+                "channel_codes": ("country", "category", "note", "dps_channel_name"),
+                "shipment_route_status_codes": ("dps_status",),
+                "port_codes": ("port_type",),
+                "amz_update_port_rules": ("country_code", "port_code", "match_text", "transport_mode"),
+            }
+            fields = ("code", "name_zh", "name_en", *extra_fields.get(t, ()))
+            conditions.append("(" + " OR ".join(f"{field} LIKE ?" for field in fields) + ")")
+            params.extend([q] * len(fields))
         where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         with self._database.lock:
             total = self._conn.execute(
@@ -177,14 +179,32 @@ class CodeTablesRepository:
                 """,
                 [*params, limit, offset],
             ).fetchall()
+            items = [_row_to_api(t, r) for r in rows]
+            if include_references:
+                add_shipment_counts(self._conn, t, items)
         return {
             "table": t,
             "label": table_label(t),
-            "items": [_row_to_api(t, r) for r in rows],
+            "items": items,
             "total": total,
             "limit": limit,
             "offset": offset,
         }
+
+    def references(self, table: str, code: str, ambiguous: bool = False,
+                   limit: int = 20, offset: int = 0) -> dict[str, Any]:
+        with self._database.lock:
+            return shipment_references(self._conn, table, code, ambiguous, limit, offset)
+
+    def set_active(self, table: str, code: str, active: bool) -> bool:
+        t = validate_table(table)
+        with self._database.lock:
+            cur = self._conn.execute(
+                f"UPDATE {t} SET is_active = ?, updated_time = ? WHERE code = ?",
+                (int(active), now_str(), code),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
 
     def get_row(self, table: str, code: str) -> dict[str, Any] | None:
         t = validate_table(table)

@@ -9,6 +9,7 @@ const props = defineProps<{
   row: Channel | null
   categories: string[]
   countries: string[]
+  initialCode?: string
 }>()
 
 const emit = defineEmits<{
@@ -58,7 +59,7 @@ watch(
       sortOrder.value = props.row.sortOrder
       isActive.value = props.row.isActive
     } else {
-      code.value = ''
+      code.value = props.initialCode ?? ''
       nameZh.value = ''
       nameEn.value = ''
       country.value = null

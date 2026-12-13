@@ -10,6 +10,7 @@ def get_channels_meta():
 
 @router.get("/api/v1/channels")
 def list_channels(
+    include_references: bool = Query(False, alias="includeReferences"),
     search: str | None = None,
     country: str | None = None,
     category: str | None = None,
@@ -18,7 +19,7 @@ def list_channels(
     offset: int = 0,
 ):
     return channels_repo.list_rows(
-        search=search,
+        include_references=include_references, search=search,
         country=country,
         category=category,
         active_only=active_only,

@@ -1,14 +1,17 @@
 <script setup lang="ts">
+import ReferenceShipments from '@/components/common/ReferenceShipments.vue'
+import { useCodeTableTools, statusOptions, actionButton, codeRowProps, updatedDate, useReferences, deletePrompt } from '@/composables/useCodeTableTools'
+import { Download, Plus, Search, Upload } from 'lucide-vue-next'
+import CarrierVisibilityToggle from '@/components/common/CarrierVisibilityToggle.vue'
 import { carrierVisible } from '@/composables/useCarrierPrivacy'
 import {
   NButton,
   NDataTable,
   NInput,
+  NSelect,
   NPagination,
   NPopconfirm,
   NSpace,
-  NTabPane,
-  NTabs,
   NTag,
   useMessage,
   type DataTableColumns,
@@ -37,8 +40,8 @@ const message = useMessage()
 const route = useRoute()
 const router = useRouter()
 const tables = ref<CodeTableMeta[]>([])
-const tableOrder = ['country_codes','port_codes','address_codes','carrier_codes','channel_codes','shipment_status_codes','shipment_route_status_codes','shipment_exception_codes','commerce_mark_codes','amz_update_port_rules']
-const orderedTables = computed(() => [...tables.value].sort((a,b) => {
+const tableOrder = ['channel_codes', 'carrier_codes', 'shipment_route_status_codes', 'shipment_status_codes', 'shipment_exception_codes', 'commerce_mark_codes', 'country_codes', 'port_codes','amz_update_port_rules']
+const orderedTables = computed(() => tables.value.filter(t => t.table !== 'address_codes').sort((a,b) => {
   const rank = (name: string) => { const index=tableOrder.indexOf(name); return index<0 ? tableOrder.length : index }
   return rank(a.table)-rank(b.table)
 }))
@@ -58,6 +61,8 @@ async function syncMarks() {
 }
 const items = ref<CodeTableRow[]>([])
 const total = ref(0)
+const { selection, referenceColumn } = useReferences(() => activeTable.value)
+const { renderSwitch, copyCell, statusFilter } = useCodeTableTools(() => activeTable.value, loadRows)
 const search = ref('')
 const page = ref(1)
 const pageSize = ref(50)
@@ -80,32 +85,49 @@ const hasExceptionPhaseFields = computed(
 )
 const hasAmzPortRuleFields = computed(() => activeMeta.value?.hasAmzPortRuleFields ?? false)
 
-async function loadTables() {
-  const res = await listCodeTableTypes()
-  tables.value = res.tables
-  const q = route.query.table
-  if (typeof q === 'string' && res.tables.some((t) => t.table === q)) {
-    activeTable.value = q
-  } else if (!activeTable.value && res.tables.length) {
-    activeTable.value = orderedTables.value[0]?.table || res.tables[0].table
-  }
-}
+const searchHint = computed(() => {
+  if (hasCarrierFields.value) return '搜索编码、名称、承运商 ID'
+  if (hasMarkFields.value) return '搜索标识 ID、名称'
+  if (hasRouteStatusFields.value) return '搜索编码、名称、DPS 状态'
+  if (hasPortType.value) return '搜索编码、名称、港口类型'
+  if (hasAmzPortRuleFields.value) return '搜索编码、名称、国家、港口、匹配词'
+  return '搜索编码、名称'
+})
 
+// KeepAlive 中的码表仅响应自己的路由，避免切换其他页面时重置选择。
+watch([() => route.name, () => route.query.table, orderedTables], ([name, query, options]) => {
+  if (name !== 'admin' || !options.length) return
+  const last = sessionStorage.getItem('youzi.codeTable')
+  activeTable.value = options.find(t => t.table === (query ?? last))?.table ?? options[0].table
+  sessionStorage.setItem('youzi.codeTable', activeTable.value)
+  if (query !== activeTable.value) syncTableQuery(activeTable.value)
+})
+
+let rowsRevision = 0
 async function loadRows() {
+  const revision = ++rowsRevision
   if (!activeTable.value || isChannelTable.value) return
   loading.value = true
   try {
     const res = await listCodeTableRows(activeTable.value, {
+      includeReferences: hasCarrierFields.value,
+      activeOnly: statusFilter.value === null ? undefined : Boolean(statusFilter.value),
       search: search.value.trim() || undefined,
       limit: pageSize.value,
       offset: (page.value - 1) * pageSize.value,
     })
+    if (revision !== rowsRevision) return
+    if (page.value > 1 && !res.items.length) {
+      page.value = Math.max(1, Math.ceil(res.total / pageSize.value))
+      return
+    }
     items.value = res.items
     total.value = res.total
   } catch (e) {
+    if (revision !== rowsRevision) return
     message.error(e instanceof Error ? e.message : '加载失败')
   } finally {
-    loading.value = false
+    if (revision === rowsRevision) loading.value = false
   }
 }
 
@@ -118,28 +140,31 @@ function syncTableQuery(table: string) {
   })
 }
 
-let searchTimer: ReturnType<typeof setTimeout> | null = null
-watch(search, () => {
-  if (isChannelTable.value) return
+watch(activeTable, () => {
+  rowsRevision++
+  loading.value = false
+  items.value = []
+  total.value = 0
+  modalShow.value = false
   page.value = 1
-  if (searchTimer) clearTimeout(searchTimer)
-  searchTimer = setTimeout(loadRows, 300)
-})
-
-watch(activeTable, (table) => {
-  page.value = 1
+  statusFilter.value = null
   search.value = ''
-  if (table) syncTableQuery(table)
-  if (!isChannelTable.value) void loadRows()
-})
+}, { flush: 'sync' })
 
-watch([page, pageSize], () => {
-  if (!isChannelTable.value) void loadRows()
+watch([search, statusFilter], () => { page.value = 1 }, { flush: 'sync' })
+watch([activeTable, page, pageSize, search, statusFilter], ([table, , , term], [previous, , , oldTerm], onCleanup) => {
+  if (isChannelTable.value) return
+  if (table === previous && term !== oldTerm) {
+    rowsRevision++
+    const timer = setTimeout(loadRows, 300)
+    onCleanup(() => clearTimeout(timer))
+  } else {
+    void loadRows()
+  }
 })
 
 onMounted(async () => {
-  await loadTables()
-  if (!isChannelTable.value) await loadRows()
+  tables.value = (await listCodeTableTypes()).tables
 })
 
 function openCreate() {
@@ -218,10 +243,10 @@ const columns = computed<DataTableColumns<CodeTableRow>>(() => {
       width: 140,
       fixed: 'left',
       render: (row) =>
-        h('span', { class: 'code-table-code font-mono font-semibold tabular-nums' }, row.code),
+        copyCell(row.code),
     },
-    { title: hasMarkFields.value ? '标识名称' : '中文名', key: 'nameZh', width: 160, ellipsis: { tooltip: true } },
-    ...(!hasMarkFields.value ? [{ title: '英文名', key: 'nameEn', width: 160, ellipsis: { tooltip: true } }] : []),
+    { title: hasMarkFields.value ? '标识名称' : '中文名', key: 'nameZh', render: row => copyCell(row.nameZh), width: 160, ellipsis: { tooltip: true } },
+    ...(!hasMarkFields.value ? [{ title: '英文名', key: 'nameEn', render: (row: CodeTableRow) => copyCell(row.nameEn), width: 160, ellipsis: { tooltip: true } }] : []),
   ]
   if (hasPortType.value) {
     cols.push({
@@ -235,12 +260,23 @@ const columns = computed<DataTableColumns<CodeTableRow>>(() => {
     cols.push({title:'徽章',key:'color',width:150,render:row => h('span',{style:{color:row.color,backgroundColor:(row.color || '#7c3aed')+'18',border:'1px solid '+row.color+'40',borderRadius:'4px',padding:'2px 8px'}},row.nameZh)})
   }
   if (hasCarrierFields.value) {
-    cols.push({
+    cols.push(referenceColumn, {
       title: '承运商ID',
       key: 'carrierId',
       minWidth: 160,
       ellipsis: { tooltip: true },
-      render: (row) => row.carrierId || '—',
+      render: (row) => copyCell(row.carrierId),
+    }, {
+      title: '轨迹接口',
+      key: 'vendorStatus',
+      width: 108,
+      render: row => {
+        const status = row.vendorStatus ?? 'unknown'
+        const label = { matched: '已匹配', missing: '未配置', skipped: '整柜跳过', unknown: '无法读取' }
+        return h(NTag, { size: 'small', bordered: false,
+          type: status === 'matched' ? 'success' : status === 'missing' ? 'warning' : 'default',
+        }, () => label[status])
+      },
     })
   }
   if (hasRouteStatusFields.value) {
@@ -248,7 +284,7 @@ const columns = computed<DataTableColumns<CodeTableRow>>(() => {
       title: 'DPS status',
       key: 'dpsStatus',
       width: 110,
-      render: (row) => row.dpsStatus || '—',
+      render: (row) => copyCell(row.dpsStatus),
     })
   }
   if (hasAmzPortRuleFields.value) {
@@ -304,37 +340,28 @@ const columns = computed<DataTableColumns<CodeTableRow>>(() => {
   cols.push(
     { title: '排序', key: 'sortOrder', width: 72, align: 'center' },
     {
-      title: '启用',
+      title: '状态',
       key: 'isActive',
-      width: 72,
+      width: 88,
       align: 'center',
-      render: (row) =>
-        h(
-          NTag,
-          { size: 'small', bordered: false, type: row.isActive ? 'success' : 'default' },
-          () => (row.isActive ? '是' : '否'),
-        ),
+      render: renderSwitch,
     },
-    { title: '更新时间', key: 'updatedTime', width: 168 },
+    { title: '更新时间', key: 'updatedTime', width: 116, render: updatedDate },
     {
       title: '操作',
       key: 'actions',
-      width: 120,
+      width: 88,
       fixed: 'right',
       render: (row) =>
         h(NSpace, { size: 4 }, () => [
-          h(
-            NButton,
-            { size: 'tiny', quaternary: true, type: 'primary', onClick: () => openEdit(row) },
-            () => '修改',
-          ),
+          actionButton('编辑', () => openEdit(row)),
           h(
             NPopconfirm,
             { onPositiveClick: () => handleDelete(row) },
             {
               trigger: () =>
-                h(NButton, { size: 'tiny', quaternary: true, type: 'error' }, () => '删除'),
-              default: () => `确定删除「${row.code}」？`,
+                actionButton('删除'),
+              default: () => deletePrompt(row),
             },
           ),
         ]),
@@ -345,20 +372,17 @@ const columns = computed<DataTableColumns<CodeTableRow>>(() => {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 flex-col gap-3">
-    <div class="shrink-0 flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h2 class="page-h2">后台管理 · 码表</h2>
-        <p class="mt-1 text-xs text-[var(--color-muted)]">基础资料、运单配置与专项规则</p>
-      </div>
-      <NSpace v-if="!isChannelTable && !carrierTableMasked">
-        <NButton size="small" quaternary @click="downloadTemplate">下载模板</NButton>
-        <NButton size="small" :loading="importing" @click="triggerImport">导入 Excel</NButton>
-        <NButton size="small" type="primary" :disabled="!activeTable" @click="openCreate">
-          新增
-        </NButton>
-      </NSpace>
-    </div>
+  <div class="flex h-full min-h-0 flex-col gap-2">
+    <header class="code-header">
+      <h2 class="page-h2 shrink-0">码表</h2>
+      <nav class="code-navigation" aria-label="码表分类">
+        <button v-for="t in orderedTables" :key="t.table" type="button"
+          :aria-current="t.table === activeTable ? 'page' : undefined"
+          :data-name="t.table" @click="syncTableQuery(t.table)">
+          {{ t.label }}
+        </button>
+      </nav>
+    </header>
 
     <input
       ref="fileInputRef"
@@ -368,37 +392,44 @@ const columns = computed<DataTableColumns<CodeTableRow>>(() => {
       @change="onFileSelected"
     />
 
-    <div class="code-table-navigation shrink-0">
-    <NTabs v-model:value="activeTable" type="segment" class="code-table-tabs" :pane-style="{padding:0}" :animated="false">
-      <NTabPane
-        v-for="t in orderedTables"
-        :key="t.table"
-        :name="t.table"
-        :tab="t.label"
-      />
-    </NTabs>
-    </div>
-
     <div v-if="isChannelTable" class="min-h-0 flex-1 overflow-hidden">
       <ChannelsView embedded />
     </div>
-    <div v-else-if="carrierTableMasked" class="panel p-3 text-sm">承运商信息 ***</div>
+    <div v-else-if="carrierTableMasked" class="panel flex items-center gap-2 p-3 text-sm">
+      承运商信息已隐藏 <CarrierVisibilityToggle />
+    </div>
 
     <template v-else>
-      <div class="code-table-toolbar shrink-0">
-        <div class="code-table-toolbar__context"><strong>{{ activeMeta?.label }}</strong><span>{{ loading ? '加载中…' : `共 ${total} 项` }}</span></div>
-        <div class="code-table-toolbar__actions">
-          <NInput v-model:value="search" :placeholder="hasMarkFields ? '搜索标识 ID、名称…' : '搜索编码、名称…'" clearable size="small" class="code-table-search" />
+      <div class="panel workspace-filter-row flex shrink-0 flex-wrap items-center gap-2 px-3 py-2">
+        <NInput v-model:value="search" :placeholder="searchHint"
+          clearable size="small" class="code-table-search">
+          <template #prefix><Search :size="15" class="text-[var(--color-muted)]" /></template>
+        </NInput>
+        <NSelect v-model:value="statusFilter" :options="statusOptions" clearable
+          placeholder="全部状态" size="small" style="width: 7rem" />
+        <span class="text-xs tabular-nums text-[var(--color-muted)]">{{ loading ? '加载中…' : `共 ${total} 项` }}</span>
+        <CarrierVisibilityToggle v-if="hasCarrierFields" />
+        <div class="ml-auto flex flex-wrap items-center gap-2">
+          <NButton size="small" quaternary @click="downloadTemplate">
+            <template #icon><Download :size="15" /></template>下载模板
+          </NButton>
+          <NButton size="small" :loading="importing" @click="triggerImport">
+            <template #icon><Upload :size="15" /></template>导入 Excel
+          </NButton>
           <NButton v-if="hasMarkFields" size="small" secondary type="primary" :loading="syncingMarks" :disabled="syncingMarks || importing" title="从 DPS 同步名称和颜色，保留本地启用状态及排序" @click="syncMarks">同步标识</NButton>
+          <NButton size="small" type="primary" :disabled="!activeTable" @click="openCreate">
+            <template #icon><Plus :size="16" /></template>新增{{ activeMeta?.label }}
+          </NButton>
         </div>
       </div>
 
       <div class="panel min-h-0 flex-1 overflow-hidden p-0">
         <NDataTable
           :columns="columns"
+          :row-props="codeRowProps"
           :data="items"
           :loading="loading"
-          :scroll-x="hasPortType ? 980 : hasChannelFields ? 1220 : hasCarrierFields || hasRouteStatusFields ? 980 : 880"
+          :scroll-x="hasPortType ? 980 : hasChannelFields ? 1220 : hasCarrierFields ? 1280 : hasRouteStatusFields ? 980 : 880"
           size="small"
           flex-height
           class="code-tables-data-table h-full"
@@ -406,7 +437,7 @@ const columns = computed<DataTableColumns<CodeTableRow>>(() => {
         />
       </div>
 
-      <div class="shrink-0 flex justify-end border-t border-[var(--color-border)] pt-3">
+      <div class="shrink-0 flex justify-end">
         <NPagination
           v-model:page="page"
           v-model:page-size="pageSize"
@@ -417,6 +448,7 @@ const columns = computed<DataTableColumns<CodeTableRow>>(() => {
         />
       </div>
 
+      <ReferenceShipments v-if="selection" v-bind="selection" @close="selection = null" />
       <CodeTableFormModal
         :show="modalShow"
         :mode="modalMode"
@@ -436,20 +468,33 @@ const columns = computed<DataTableColumns<CodeTableRow>>(() => {
 </template>
 
 <style scoped>
-.code-table-navigation { overflow-x:auto; padding:3px; border:1px solid var(--color-border); border-radius:10px; background:var(--color-btn-ghost-bg); }
-.code-table-tabs { min-width:1080px; }
-.code-table-tabs :deep(.n-tabs-rail) { background:transparent; padding:0; }
-.code-table-tabs :deep(.n-tabs-tab) { padding:9px 12px; font-size:13px; color:var(--color-fg-secondary); }
-.code-table-tabs :deep(.n-tabs-tab--active) { color:var(--color-accent); font-weight:600; }
-.code-table-tabs :deep(.n-tabs-capsule) { border-radius:7px; background:var(--color-surface); box-shadow:0 1px 3px rgb(0 0 0 / .06),inset 0 0 0 1px color-mix(in srgb,var(--color-accent) 18%,transparent); }
-.code-table-tabs :deep(.n-tabs-pane-wrapper) { display:none; }
-.code-table-toolbar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; padding:3px 1px; }
-.code-table-toolbar__context { display:flex; align-items:center; gap:10px; }
-.code-table-toolbar__context strong { font-size:14px; font-weight:600; color:var(--color-fg-emphasis); }
-.code-table-toolbar__context > span { font-size:12px; color:var(--color-muted); }
-.code-table-toolbar__actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
-.code-table-search { width:280px; max-width:100%; }
-@media(max-width:640px) { .code-table-toolbar__actions { width:100%; } .code-table-search { flex:1; min-width:160px; width:auto; } }
+.code-header {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 1.25rem;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--color-border);
+}
+.code-navigation {
+  display: flex;
+  flex: 1 1 0;
+  min-width: 0;
+  flex-wrap: wrap;
+  gap: 2px clamp(8px, 1.2vw, 24px);
+}
+.code-navigation button {
+  padding: 8px 2px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--color-fg-secondary);
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+}
+.code-navigation button:hover,
+.code-navigation button[aria-current] { color: var(--color-accent-text); }
+.code-navigation button[aria-current] { border-color: currentColor; font-weight: 600; }
+.code-table-search { width: min(19rem, 100%); }
 
 .code-tables-data-table :deep(.code-table-code) {
   color: var(--color-fg-emphasis);

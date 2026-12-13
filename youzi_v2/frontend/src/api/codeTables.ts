@@ -13,9 +13,13 @@ export async function listCodeTableTypes(): Promise<{ tables: CodeTableMeta[] }>
 
 export async function listCodeTableRows(
   table: string,
-  params?: { search?: string; limit?: number; offset?: number },
+  params?: { includeReferences?: boolean; activeOnly?: boolean; search?: string; limit?: number; offset?: number },
 ): Promise<CodeTableListResponse> {
   return api(`/api/v1/admin/code-tables/${table}`, { query: params })
+}
+
+export function setCodeActive(table: string, code: string, active: boolean) {
+  return api(`/api/v1/admin/code-tables/${table}/active`, { method: 'PATCH', query: { code, active } })
 }
 
 export async function createCodeTableRow(

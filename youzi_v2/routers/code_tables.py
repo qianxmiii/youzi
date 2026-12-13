@@ -2,7 +2,51 @@ from fastapi import APIRouter
 
 from ..context import *
 
+from ..db.tracking_freshness import FCL_CARRIER_NAME_ZH
+from ..services.carrier_vendors import build_vendor_maps, load_vendors_config, resolve_vendor_for_row
+
 router = APIRouter()
+
+
+def _add_vendor_status(items):
+    try:
+        vendors = build_vendor_maps(load_vendors_config(LOGISTICS_CONFIG_PATH))
+    except (OSError, ValueError, TypeError, AttributeError):
+        vendors = None
+    for row in items:
+        code = row["code"]
+        if FCL_CARRIER_NAME_ZH in (code, row["nameZh"]):
+            status = "skipped"
+        elif vendors is None:
+            status = "unknown"
+        else:
+            vendor = resolve_vendor_for_row(
+                {"carrier_code": code}, *vendors,
+                code_to_carrier_id={code: row.get("carrierId") or ""},
+            )
+            status = "matched" if vendor else "missing"
+        row["vendorStatus"] = status
+
+
+@router.get("/api/v1/admin/code-tables/{table_name}/references/shipments")
+def list_reference_shipments(table_name: str, code: str, ambiguous: bool = False,
+                             limit: int = Query(20, ge=1, le=100), offset: int = Query(0, ge=0)):
+    try:
+        return code_tables_repo.references(table_name, code, ambiguous, limit, offset)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.patch("/api/v1/admin/code-tables/{table_name}/active")
+def set_code_active(table_name: str, code: str, active: bool):
+    try:
+        found = code_tables_repo.set_active(table_name, code, active)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not found:
+        raise HTTPException(status_code=404, detail="记录不存在")
+    return {"isActive": active}
+
 
 @router.get("/api/v1/admin/code-tables")
 def list_code_table_types():
@@ -13,14 +57,19 @@ def list_code_table_types():
 @router.get("/api/v1/admin/code-tables/{table_name}")
 def list_code_table_rows(
     table_name: str,
+    include_references: bool = Query(False, alias="includeReferences"),
     search: str | None = None,
+    active_only: bool | None = Query(None, alias="activeOnly"),
     limit: int = 200,
     offset: int = 0,
 ):
     try:
-        return code_tables_repo.list_rows(
-            table_name, search=search, limit=limit, offset=offset
+        result = code_tables_repo.list_rows(
+            table_name, include_references=include_references, search=search, active_only=active_only, limit=limit, offset=offset
         )
+        if table_name == "carrier_codes":
+            _add_vendor_status(result["items"])
+        return result
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

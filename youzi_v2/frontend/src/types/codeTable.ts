@@ -11,6 +11,9 @@ export interface CodeTableMeta {
 }
 
 export interface CodeTableRow {
+  shipmentCount?: number
+  ambiguousShipmentCount?: number
+  vendorStatus?: 'matched' | 'missing' | 'skipped' | 'unknown'
   code: string
   nameZh: string
   color?: string

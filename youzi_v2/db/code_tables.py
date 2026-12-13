@@ -295,10 +295,10 @@ def _sync_route_status_codes(conn: sqlite3.Connection) -> None:
                 f"""
                 UPDATE {table}
                 SET dps_status = ?, name_zh = ?, name_en = ?, sort_order = ?,
-                    is_active = ?, updated_time = ?
+                    updated_time = ?
                 WHERE code = ?
                 """,
-                (dps, zh, en, order, active, now, code),
+                (dps, zh, en, order, now, code),
             )
         else:
             conn.execute(

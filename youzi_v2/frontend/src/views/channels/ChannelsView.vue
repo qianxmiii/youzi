@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ReferenceShipments from '@/components/common/ReferenceShipments.vue'
+import { useCodeTableTools, statusOptions, actionButton, codeRowProps, updatedDate, useReferences, deletePrompt } from '@/composables/useCodeTableTools'
 import {
   NButton,
   NDataTable,
@@ -39,6 +41,8 @@ const loading = ref(false)
 const seeding = ref(false)
 const items = ref<Channel[]>([])
 const total = ref(0)
+const { selection, referenceColumn } = useReferences(() => 'channel_codes')
+const { renderSwitch, copyCell, statusFilter } = useCodeTableTools(() => 'channel_codes', load)
 const search = ref('')
 const filterCountry = ref<string | null>(null)
 const filterCategory = ref<string | null>(null)
@@ -77,22 +81,31 @@ async function loadMeta() {
   }
 }
 
+let revision = 0
 async function load() {
+  const current = ++revision
   loading.value = true
   try {
     const res = await listChannels({
+      includeReferences: true,
+      activeOnly: statusFilter.value === null ? undefined : Boolean(statusFilter.value),
       search: search.value.trim() || undefined,
       country: filterCountry.value || undefined,
       category: filterCategory.value || undefined,
       limit: pageSize.value,
       offset: (page.value - 1) * pageSize.value,
     })
+    if (current !== revision) return
+    if (page.value > 1 && !res.items.length) {
+      page.value = Math.max(1, Math.ceil(res.total / pageSize.value))
+      return
+    }
     items.value = res.items
     total.value = res.total
   } catch (e) {
-    message.error(e instanceof Error ? e.message : '加载失败')
+    if (current === revision) message.error(e instanceof Error ? e.message : '加载失败')
   } finally {
-    loading.value = false
+    if (current === revision) loading.value = false
   }
 }
 
@@ -192,6 +205,7 @@ const columns: DataTableColumns<Channel> = [
   {
     title: '渠道代码',
     key: 'code',
+    render: row => copyCell(row.code),
     minWidth: 160,
     ellipsis: { tooltip: true },
   },
@@ -200,11 +214,12 @@ const columns: DataTableColumns<Channel> = [
     key: 'nameEn',
     minWidth: 180,
     ellipsis: { tooltip: true },
-    render: (row) => row.nameEn || row.code || '—',
+    render: (row) => copyCell(row.nameEn || row.code),
   },
   {
     title: '中文',
     key: 'nameZh',
+    render: row => copyCell(row.nameZh),
     width: 120,
     ellipsis: { tooltip: true },
   },
@@ -213,7 +228,7 @@ const columns: DataTableColumns<Channel> = [
     key: 'dpsChannelName',
     minWidth: 140,
     ellipsis: { tooltip: true },
-    render: (row) => row.dpsChannelName || '—',
+    render: (row) => copyCell(row.dpsChannelName),
   },
   {
     title: '国家',
@@ -229,6 +244,7 @@ const columns: DataTableColumns<Channel> = [
         ? h(NTag, { size: 'small', bordered: false, type: categoryTagType(row.category) }, () => row.category)
         : h('span', { class: 'text-zinc-500' }, '—'),
   },
+  referenceColumn,
   {
     title: '时效',
     key: 'slaEstimatedDays',
@@ -269,30 +285,26 @@ const columns: DataTableColumns<Channel> = [
     key: 'isActive',
     width: 72,
     align: 'center',
-    render: (row) =>
-      h(
-        NTag,
-        { size: 'tiny', bordered: false, type: row.isActive ? 'success' : 'default' },
-        () => (row.isActive ? '启用' : '停用'),
-      ),
+    render: renderSwitch,
   },
+  { title: '更新时间', key: 'updatedTime', width: 116, render: updatedDate },
   {
     title: '操作',
     key: 'actions',
-    width: 208,
+    width: 148,
     fixed: 'right',
     render: (row) =>
       h(NSpace, { size: 4 }, () => [
-        h(NButton, { size: 'tiny', quaternary: true, onClick: () => openEdit(row) }, () => '编辑'),
-        h(NButton, { size: 'tiny', quaternary: true, onClick: () => openCopy(row) }, () => '复制'),
+        actionButton('编辑', () => openEdit(row)),
+        actionButton('复制新增', () => openCopy(row)),
         h(NButton, { size: 'tiny', quaternary: true, onClick: () => openSla(row) }, () => '时效'),
         h(
           NPopconfirm,
           { onPositiveClick: () => handleDelete(row) },
           {
             trigger: () =>
-              h(NButton, { size: 'tiny', quaternary: true, type: 'error' }, () => '删除'),
-            default: () => `删除渠道「${row.code}」？`,
+              actionButton('删除'),
+            default: () => deletePrompt(row),
           },
         ),
       ]),
@@ -305,9 +317,9 @@ watch(search, () => {
   if (searchTimer) clearTimeout(searchTimer)
   searchTimer = setTimeout(load, 300)
 })
-watch([filterCountry, filterCategory], () => {
-  page.value = 1
-  load()
+watch([filterCountry, filterCategory, statusFilter], () => {
+  if (page.value !== 1) page.value = 1
+  else void load()
 })
 watch([page, pageSize], load)
 
@@ -318,43 +330,26 @@ onMounted(async () => {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 w-full flex-col gap-4">
-    <div class="flex shrink-0 flex-wrap items-end justify-between gap-3">
-      <div v-if="!embedded">
-        <h1 class="page-h2">渠道管理</h1>
-        <p class="mt-1 text-sm text-zinc-500">
-          本地渠道编码写入运单
-          <code class="text-zinc-400">channel_code</code>；
-          <code class="text-zinc-400">DPS渠道名</code>
-          对应清单
-          <code class="text-zinc-400">cnName</code>
-          ，用于同步映射。
-        </p>
-      </div>
-      <p v-else class="text-xs text-zinc-500">
-        本地渠道编码写入运单
-        <code class="text-zinc-400">channel_code</code>；
-        <code class="text-zinc-400">DPS渠道名</code>
-        对应清单
-        <code class="text-zinc-400">cnName</code>
-        ，用于同步映射。支持时效配置与全量导入。
-      </p>
-      <NSpace>
-        <NButton :loading="seeding" @click="handleSeed">全量导入渠道清单</NButton>
-        <NButton type="primary" @click="openCreate">新增渠道</NButton>
-      </NSpace>
-    </div>
-
-    <div
-      class="panel grid shrink-0 grid-cols-[7.5rem_7.5rem_minmax(12rem,1fr)] items-center gap-2 p-3"
-    >
+  <div class="flex h-full min-h-0 w-full flex-col gap-2">
+    <h1 v-if="!embedded" class="page-h2">渠道管理</h1>
+    <div class="workspace-filter-row panel flex shrink-0 flex-wrap items-center gap-2 px-3 py-2">
+      <NInput
+        v-model:value="search"
+        title="DPS 渠道名用于同步映射"
+        clearable
+        placeholder="搜索代码、名称、国家、大类、备注"
+        style="flex: 1 1 15rem; min-width: 0; max-width: 24rem"
+        size="small"
+      />
+      <NSelect v-model:value="statusFilter" :options="statusOptions" clearable
+          placeholder="全部状态" size="small" style="width: 7rem" />
       <NSelect
         v-model:value="filterCategory"
         :options="categories.map((c) => ({ label: c, value: c }))"
         clearable
         placeholder="大类"
         size="small"
-        class="min-w-0"
+        style="width: 7.5rem"
       />
       <NSelect
         v-model:value="filterCountry"
@@ -362,27 +357,31 @@ onMounted(async () => {
         clearable
         placeholder="国家"
         size="small"
-        class="min-w-0"
+        style="width: 7.5rem"
       />
-      <NInput
-        v-model:value="search"
-        clearable
-        placeholder="搜索渠道代码、英文、中文、DPS渠道名、国家、备注…"
-        class="min-w-0"
-        size="small"
-      />
+      <span class="text-xs tabular-nums text-[var(--color-muted)]">共 {{ total }} 个渠道</span>
+      <div class="ml-auto flex gap-2">
+        <NPopconfirm positive-text="确认覆盖" negative-text="取消" @positive-click="handleSeed">
+          <template #trigger>
+            <NButton size="small" :loading="seeding">全量导入渠道清单</NButton>
+          </template>
+          将清空全部现有渠道并写入内置清单，自定义渠道和修改会丢失。确认覆盖？
+        </NPopconfirm>
+        <NButton size="small" type="primary" @click="openCreate">新增渠道</NButton>
+      </div>
     </div>
 
     <div class="panel min-h-0 flex-1 overflow-hidden p-0">
       <NDataTable
         :columns="columns"
+        :row-props="codeRowProps"
         :data="items"
         :loading="loading"
         :bordered="false"
         size="small"
         flex-height
         class="h-full"
-        :scroll-x="1208"
+        :scroll-x="1380"
       />
     </div>
 
@@ -397,6 +396,7 @@ onMounted(async () => {
       />
     </div>
 
+    <ReferenceShipments v-if="selection" v-bind="selection" @close="selection = null" />
     <ChannelFormModal
       :show="modalShow"
       :mode="modalMode"

@@ -8,6 +8,7 @@ from typing import Any
 from .channel_seeds import CHANNEL_CATEGORIES, CHANNEL_SEEDS
 from .channel_sla_rules_table import TABLE_NAME as SLA_TABLE
 from .connection import Database
+from .code_references import add_shipment_counts
 from .datetime_util import now_str
 from .shipments_table import TABLE_NAME as SHIPMENTS_TABLE
 
@@ -72,6 +73,7 @@ class ChannelsRepository:
     def list_rows(
         self,
         *,
+        include_references: bool = False,
         search: str | None = None,
         country: str | None = None,
         category: str | None = None,
@@ -87,9 +89,9 @@ class ChannelsRepository:
             q = f"%{search.strip()}%"
             conditions.append(
                 "(c.code LIKE ? OR c.name_zh LIKE ? OR c.name_en LIKE ? OR c.country LIKE ?"
-                " OR c.note LIKE ? OR c.dps_channel_name LIKE ?)"
+                " OR c.category LIKE ? OR c.note LIKE ? OR c.dps_channel_name LIKE ?)"
             )
-            params.extend([q, q, q, q, q, q])
+            params.extend([q] * 7)
         if country and country.strip():
             conditions.append("c.country = ?")
             params.append(country.strip())
@@ -116,8 +118,11 @@ class ChannelsRepository:
                 """,
                 [*params, limit, offset],
             ).fetchall()
+            items = [_row_to_api(r) for r in rows]
+            if include_references:
+                add_shipment_counts(self._conn, TABLE_NAME, items)
         return {
-            "items": [_row_to_api(r) for r in rows],
+            "items": items,
             "total": total,
             "limit": limit,
             "offset": offset,

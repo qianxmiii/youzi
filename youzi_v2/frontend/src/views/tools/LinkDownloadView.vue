@@ -93,10 +93,13 @@ onMounted(async () => {
 onUnmounted(() => { alive = false; if (timer) clearTimeout(timer) })
 </script>
 <template>
-  <div class="flex min-h-0 flex-col gap-4 overflow-auto pb-6">
-    <div><h1 class="page-h2">链接批量下载</h1><p class="page-subtitle mt-1">粘贴运单号与提货照片链接，或直接填写列表。下载后按运单号命名，不修改运单数据。</p></div>
-    <section class="panel p-4">
-      <NInput v-model:value="text" type="textarea" :autosize="{minRows:3,maxRows:7}" placeholder="每行：运单号 = 查看链接（支持空格分隔）" />
+  <div class="flex min-h-0 flex-col gap-2 overflow-auto pb-3">
+    <div class="flex shrink-0 items-center justify-between gap-3">
+      <h1 class="page-h2">链接批量下载</h1>
+      <RouterLink class="text-xs text-[var(--color-accent-text)] hover:underline" to="/tools">返回工具中心</RouterLink>
+    </div>
+    <section class="panel shrink-0 p-3">
+      <NInput v-model:value="text" type="textarea" :autosize="{minRows:2,maxRows:7}" placeholder="每行：运单号 = 查看链接（支持空格分隔）" />
       <div v-if="pending" class="mt-2 flex flex-wrap items-center gap-2 text-sm"><span>列表已手工修改，粘贴内容不会自动覆盖。</span><NButton size="small" @click="applyPaste(true)">追加到列表</NButton><NButton size="small" @click="applyPaste(false)">替换列表</NButton></div>
       <div class="my-3 flex flex-wrap items-center justify-between gap-2"><strong class="text-sm">待下载列表 · {{ valid.length }} 票有效 / {{ rows.length }} 行</strong><NButton size="small" :disabled="rows.length >= 100" @click="rows.push({shipmentNo:'',url:''}); dirty = true">添加一行</NButton></div>
       <div class="max-h-80 overflow-auto"><table class="link-table"><colgroup><col style="width:190px"><col><col style="width:200px"><col style="width:110px"></colgroup><thead><tr><th>运单号</th><th>查看链接</th><th>校验 / 下载规则</th><th>操作</th></tr></thead><tbody>
@@ -105,14 +108,14 @@ onUnmounted(() => { alive = false; if (timer) clearTimeout(timer) })
       <div class="mt-4 flex flex-wrap items-center gap-3"><NButton type="primary" :loading="submitting" :disabled="!valid.length || rows.length > 100 || submitting" @click="start()">开始下载 {{ valid.length }} 票</NButton><span class="text-xs text-[var(--color-muted)]">仅提交有效行；每批最多 100 票，文件 7 天内可下载。无效行不会提交。</span></div>
     </section>
     <p v-if="error" class="text-sm text-amber-600">{{ error }}</p>
-    <section v-if="job" class="panel p-4">
+    <section v-if="job" class="panel shrink-0 p-3">
       <div class="flex flex-wrap justify-between gap-3"><h2 class="font-semibold">{{ job.status === 'running' ? '下载中' : '下载结果' }} · {{ new Date(job.created*1000).toLocaleString() }}</h2><NButton size="small" :loading="checking" @click="openJob(job.id)">刷新</NButton></div>
       <p class="my-2 text-sm">已处理 {{ done }}/{{ job.rows.length }} · 成功 {{ success }} · 失败 {{ failures.length }}<span v-if="job.expired" class="text-amber-600"> · 文件已过期，需重新下载</span></p>
       <NProgress type="line" :percentage="Math.round(done/job.rows.length*100)" :show-indicator="false" />
       <div class="my-3 flex flex-wrap gap-2"><NButton :disabled="job.status === 'running' || !success || job.expired" @click="download()">下载成功项汇总包</NButton><NButton :disabled="job.status === 'running' || !failures.length || submitting" @click="start(true)">仅重试失败项</NButton><NButton :disabled="!failures.length" @click="copyFailures">复制失败单号</NButton><NButton v-if="job.expired" @click="rows = job.rows.map(r => ({shipmentNo:r.shipmentNo,url:r.url})); dirty = true">填回列表重新下载</NButton></div>
       <div class="max-h-96 overflow-auto"><table class="link-table"><colgroup><col style="width:190px"><col style="width:100px"><col><col style="width:90px"></colgroup><thead><tr><th>运单号</th><th>状态</th><th>说明</th><th>文件</th></tr></thead><tbody><tr v-for="(row,index) in job.rows" :key="row.shipmentNo"><td class="whitespace-nowrap font-mono">{{ row.shipmentNo }}</td><td :class="row.status === 'success' ? 'text-green-600' : row.status === 'failed' ? 'text-amber-600' : ''">{{ row.status === 'success' ? '成功' : row.status === 'failed' ? '失败' : '等待 / 下载中' }}</td><td><NPopover trigger="hover"><template #trigger><div class="truncate">{{ row.message }}</div></template><div class="max-w-sm break-words">{{ row.message }}</div></NPopover></td><td><NButton size="tiny" :disabled="row.status !== 'success' || job.expired" @click="download(index)">下载</NButton></td></tr></tbody></table></div>
     </section>
-    <section class="panel p-4"><h2 class="font-semibold mb-2">最近任务</h2><p v-if="!history.length" class="text-sm text-[var(--color-muted)]">暂无下载记录</p><button v-for="item in history" :key="item.id" class="block w-full border-b border-[var(--color-border)] p-2 text-left text-sm" @click="openJob(item.id)">{{ new Date(item.created*1000).toLocaleString() }} · {{ item.rows.length }} 票 · {{ item.status === 'running' ? '运行中' : item.status === 'failed' ? '有异常' : '已完成' }}{{ item.expired ? ' · 文件已过期' : '' }}</button></section>
+    <section class="panel shrink-0 p-3"><h2 class="font-semibold mb-2">最近任务</h2><p v-if="!history.length" class="text-sm text-[var(--color-muted)]">暂无下载记录</p><button v-for="item in history" :key="item.id" class="block w-full border-b border-[var(--color-border)] p-2 text-left text-sm" @click="openJob(item.id)">{{ new Date(item.created*1000).toLocaleString() }} · {{ item.rows.length }} 票 · {{ item.status === 'running' ? '运行中' : item.status === 'failed' ? '有异常' : '已完成' }}{{ item.expired ? ' · 文件已过期' : '' }}</button></section>
   </div>
 </template>
 <style scoped>

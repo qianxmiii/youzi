@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useRouter } from 'vue-router'
-import { ArrowRight, Database, FileSpreadsheet, Package } from 'lucide-vue-next'
+import { ArrowRight, Database, FileSpreadsheet, Package, Star } from 'lucide-vue-next'
+import { useLocalStorage } from '@vueuse/core'
 import type { FunctionalComponent } from 'vue'
 import type { LucideProps } from 'lucide-vue-next'
 import { ICON_STROKE } from '@/constants/icons'
@@ -13,6 +14,14 @@ import {
 } from '@/constants/toolsRegistry'
 
 const router = useRouter()
+const favorites = useLocalStorage<string[]>('youzi.tools.favorites', [])
+const recent = useLocalStorage<string[]>('youzi.tools.recent', [])
+
+function toggleFavorite(id: string) {
+  favorites.value = favorites.value.includes(id)
+    ? favorites.value.filter(value => value !== id)
+    : [...favorites.value, id]
+}
 
 const CATEGORY_ICONS: Record<string, FunctionalComponent<LucideProps>> = {
   file: FileSpreadsheet,
@@ -24,8 +33,15 @@ const sections = computed(() =>
   TOOL_CATEGORIES.map((cat) => ({
     ...cat,
     tools: toolsByCategory(cat.id),
-  })).filter((s) => s.tools.length > 0 || s.id === 'data'),
+  })).filter((s) => s.tools.length > 0),
 )
+
+const shortcuts = computed(() => {
+  const tools = sections.value.flatMap(section => section.tools).filter(canOpen)
+  return [...new Set([...favorites.value, ...recent.value])]
+    .map(id => tools.find(tool => tool.id === id))
+    .filter((tool): tool is ToolDefinition => !!tool)
+})
 
 function ioSummary(tool: ToolDefinition) {
   return `${tool.inputSummary} → ${tool.outputSummary}`
@@ -42,17 +58,21 @@ function canOpen(tool: ToolDefinition) {
 
 function openTool(tool: ToolDefinition) {
   if (!canOpen(tool)) return
+  recent.value = [tool.id, ...recent.value.filter(id => id !== tool.id)].slice(0, 3)
   void router.push(tool.route)
 }
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 w-full flex-col gap-5 overflow-y-auto scrollbar-subtle">
-    <div>
+  <div class="flex h-full min-h-0 w-full flex-col gap-3 overflow-y-auto scrollbar-subtle">
+    <div class="flex flex-wrap items-center gap-2">
       <h1 class="page-h2">工具中心</h1>
-      <p class="page-subtitle mt-1">
-        独立业务辅助能力集中入口：文件处理、数据校验等，互不影响核心业务数据
-      </p>
+      <button v-for="tool in shortcuts" :key="tool.id" type="button"
+        class="flex cursor-pointer items-center gap-1 rounded-md border border-[var(--color-border)] px-2 py-1 text-xs hover:text-[var(--color-accent-text)]"
+        :title="favorites.includes(tool.id) ? '已收藏' : '最近使用'" @click="openTool(tool)">
+        <Star v-if="favorites.includes(tool.id)" :size="13" fill="currentColor" class="text-amber-500" />
+        {{ tool.name }}
+      </button>
     </div>
 
     <section v-for="section in sections" :key="section.id" class="space-y-3">
@@ -69,13 +89,11 @@ function openTool(tool: ToolDefinition) {
         </span>
         <div>
           <h2 class="section-h2 !text-[var(--color-fg-emphasis)]">{{ section.label }}</h2>
-          <p class="text-xs text-[var(--color-muted)]">{{ section.description }}</p>
         </div>
       </div>
 
       <div
-        v-if="section.tools.length"
-        class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3"
+        class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,19rem),1fr))] gap-2"
       >
         <article
           v-for="tool in section.tools"
@@ -105,9 +123,15 @@ function openTool(tool: ToolDefinition) {
                 {{ tool.description }}
               </p>
             </div>
+            <button v-if="canOpen(tool)" type="button" class="shrink-0 cursor-pointer rounded p-1 hover:text-amber-500"
+              :class="favorites.includes(tool.id) ? 'text-amber-500' : 'text-[var(--color-muted)]'"
+              :aria-label="'收藏' + tool.name" :aria-pressed="favorites.includes(tool.id)"
+              :title="favorites.includes(tool.id) ? '取消收藏' : '收藏'" @click="toggleFavorite(tool.id)">
+              <Star :size="16" :fill="favorites.includes(tool.id) ? 'currentColor' : 'none'" />
+            </button>
           </div>
 
-          <dl class="mt-3 space-y-1 text-xs text-[var(--color-muted)]">
+          <dl class="mt-2 space-y-1 text-xs text-[var(--color-muted)]">
             <div v-if="tool.audience" class="flex gap-2">
               <dt class="shrink-0 text-[var(--color-fg-secondary)]">适用</dt>
               <dd>{{ tool.audience }}</dd>
@@ -118,7 +142,7 @@ function openTool(tool: ToolDefinition) {
             </div>
           </dl>
 
-          <div class="mt-4">
+          <div class="mt-auto pt-2">
             <button
               type="button"
               class="tool-card__cta"
@@ -137,12 +161,6 @@ function openTool(tool: ToolDefinition) {
         </article>
       </div>
 
-      <div
-        v-else
-        class="rounded-xl border border-dashed border-[var(--color-border)] px-4 py-6 text-center text-sm text-[var(--color-muted)]"
-      >
-        暂无工具，后续按需求新增
-      </div>
     </section>
   </div>
 </template>
@@ -154,7 +172,7 @@ function openTool(tool: ToolDefinition) {
   border: 1px solid var(--color-border);
   border-radius: 0.75rem;
   background: var(--color-elevated);
-  padding: 1rem 1.05rem;
+  padding: 0.75rem;
   transition:
     border-color 0.15s ease,
     background-color 0.15s ease;

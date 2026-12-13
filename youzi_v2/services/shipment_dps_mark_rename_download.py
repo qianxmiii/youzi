@@ -111,7 +111,7 @@ def build_dps_mark_rename_download(
         return content, media_type, name
 
     report(88, "正在打包重命名唛头…")
-    zip_name = mark_batch_zip_filename(len(files), ctns_total)
+    zip_name = mark_batch_zip_filename(len(files), ctns_total, date_only=True)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for name, content, _media in files:

@@ -218,9 +218,11 @@ def mark_batch_zip_filename(
     ticket_count: int,
     ctns_total: int,
     when: datetime | None = None,
+    *,
+    date_only: bool = False,
 ) -> str:
-    """多票唛头压缩包：`{N}票{M}件唛头_{YYYYMMDDHHmmss}.zip`。"""
-    ts = (when or datetime.now()).strftime("%Y%m%d%H%M%S")
+    """生成唛头压缩包文件名，可只保留日期。"""
+    ts = (when or datetime.now()).strftime("%Y%m%d" if date_only else "%Y%m%d%H%M%S")
     tickets = max(0, int(ticket_count))
     pieces = max(0, int(ctns_total))
     return f"{tickets}票{pieces}件唛头_{ts}.zip"

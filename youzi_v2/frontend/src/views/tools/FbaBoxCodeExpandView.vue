@@ -66,27 +66,21 @@ async function copyOutput() {
 </script>
 
 <template>
-  <div class="flex h-full min-h-0 w-full flex-col gap-4 overflow-y-auto scrollbar-subtle">
-    <div>
+  <div class="flex h-full min-h-0 w-full flex-col gap-2 overflow-y-auto scrollbar-subtle">
+    <div class="flex shrink-0 items-center justify-between gap-3">
+      <h1 class="page-h2">FBA 箱号展开</h1>
       <button
         type="button"
-        class="mb-2 inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-xs text-[var(--color-accent-text)] hover:underline"
+        class="inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-xs text-[var(--color-accent-text)] hover:underline"
         @click="router.push('/tools')"
       >
         <ArrowLeft class="h-3.5 w-3.5" :stroke-width="ICON_STROKE" aria-hidden="true" />
         返回工具中心
       </button>
-      <h1 class="page-h2">FBA 箱号展开</h1>
-      <p class="page-subtitle mt-1">
-        按「前缀 + 箱数」批量生成
-        <code class="text-[var(--color-muted)]">前缀 + 命名符 + 序号</code>
-        （如
-        <code class="text-[var(--color-muted)]">FBA19QH6N50RU000001</code>
-        ）
-      </p>
     </div>
 
-    <div class="grid min-h-0 flex-1 gap-4 lg:grid-cols-2">
+
+    <div class="grid min-h-0 flex-1 gap-2 lg:grid-cols-2">
       <section class="panel flex min-h-0 flex-col gap-3 p-4">
         <h2 class="text-sm font-semibold text-[var(--color-fg-emphasis)]">输入</h2>
 

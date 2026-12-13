@@ -81,6 +81,7 @@ def build_mark_self_pdf_bytes(
     ctns: int,
     country_code: str,
     zipcode: str,
+    include_barcode: bool = True,
 ) -> bytes:
     """生成多页唛头 PDF；页数 = 件数，每页 PKG:i/N。"""
     total = int(ctns)
@@ -113,6 +114,24 @@ def build_mark_self_pdf_bytes(
     y_made = y_zip - 9 * mm
 
     for i in range(1, total + 1):
+        package_label = f"PKG:{i}/{total}"
+        if not include_barcode:
+            lines = [
+                (text, font_size)
+                for text, font_size in (
+                    (channel, 16), (sn, 16), (cust, 16), (package_label, 15),
+                    (country, 15), (zip_text, 15), (_MADE_IN_CHINA, 16),
+                )
+                if text
+            ]
+            line_spacing = 8 * mm
+            top_baseline = PAGE_SIZE / 2 + (len(lines) - 1) * line_spacing / 2 - 2 * mm
+            for line, (text, font_size) in enumerate(lines):
+                c.setFont(_FONT_BOLD, font_size)
+                c.drawCentredString(PAGE_SIZE / 2, top_baseline - line * line_spacing, text)
+            c.showPage()
+            continue
+
         c.setFont(_FONT_BOLD, 16)
         c.drawCentredString(PAGE_SIZE / 2, y_channel, channel)
         c.drawCentredString(PAGE_SIZE / 2, y_shipment, sn)
@@ -136,7 +155,7 @@ def build_mark_self_pdf_bytes(
         barcode.drawOn(c, (PAGE_SIZE - barcode.width) / 2, barcode_bottom)
 
         c.setFont(_FONT_BOLD, 15)
-        c.drawCentredString(PAGE_SIZE / 2, y_pkg, f"PKG:{i}/{total}")
+        c.drawCentredString(PAGE_SIZE / 2, y_pkg, package_label)
         if country:
             c.drawCentredString(PAGE_SIZE / 2, y_country, country)
         if zip_text:

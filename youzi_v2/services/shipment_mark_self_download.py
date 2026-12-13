@@ -40,6 +40,7 @@ def build_mark_self_download(
     repo: ShipmentsRepository,
     shipment_ids: list[str],
     *,
+    include_barcode: bool = True,
     progress_cb=None,
 ) -> tuple[bytes, str, str]:
     def report(p: int, msg: str) -> None:
@@ -82,12 +83,16 @@ def build_mark_self_download(
                 ctns=ctns,
                 country_code=str(row.get("countryCode") or ""),
                 zipcode=str(row.get("zipcode") or ""),
+                include_barcode=include_barcode,
             )
         except Exception as exc:
             errors.append(f"{label}: {exc}")
             continue
 
-        name = unique_mark_filename(safe_mark_self_stem(shipment_no), ".pdf", used_names)
+        stem = safe_mark_self_stem(shipment_no)
+        if not include_barcode:
+            stem += "_无条形码"
+        name = unique_mark_filename(stem, ".pdf", used_names)
         files.append((name, pdf_bytes))
         ctns_total += ctns
 
@@ -107,7 +112,7 @@ def build_mark_self_download(
     report(88, "正在打包自生成唛头…")
     zip_name = mark_batch_zip_filename(len(files), ctns_total).replace(
         "件唛头_",
-        "件唛头(自生成)_",
+        "件唛头(自生成)_" if include_barcode else "件唛头(自生成-无条形码)_",
     )
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:

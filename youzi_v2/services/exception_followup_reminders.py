@@ -1,15 +1,18 @@
-"""扫描标记异常运单，按七天间隔生成跟进待办。"""
+"""扫描标记异常运单，按下次跟进日生成待办。"""
 
 from __future__ import annotations
 
 import threading
-from datetime import datetime
+from datetime import datetime, time
 from typing import Any, Callable
 
 from ..db.exception_followup import (
+    CUSTOMER_FOLLOWUP_DAYS,
+    exception_days_open,
     followup_interval_days,
     followup_severity,
-    is_followup_due,
+    followup_today,
+    manual_followup_date,
 )
 from ..db.shipment_exception_followup_repository import ShipmentExceptionFollowupRepository
 from .exception_followup_settings import record_exception_followup_scan_finished
@@ -53,48 +56,54 @@ def scan_exception_followup_reminders(
         return {"skipped": True, "reason": "异常跟进扫描进行中", "scanned": 0, "created": 0}
 
     try:
-        now = datetime.now()
+        now = datetime.combine(followup_today(), time.min)
         today_key = now.strftime("%Y%m%d")
-        rows = repo.list_active_exception_shipments()
-        created = 0
-        scanned = len(rows)
+        created_messages = []
+        with database.lock:
+            rows = repo.list_active_exception_shipments()
+            created = 0
+            scanned = len(rows)
 
-        for row in rows:
-            sn = (row.get("shipment_no") or "").strip()
-            opened = (row.get("exception_opened_time") or "").strip()
-            if not sn or not opened:
-                continue
-            if repo.has_pending_followup(sn):
-                continue
+            for row in rows:
+                sn = (row.get("shipment_no") or "").strip()
+                opened = (row.get("exception_opened_time") or "").strip()
+                if not sn or (not opened and not row.get("followup_status")):
+                    continue
+                if repo.has_pending_followup(sn):
+                    continue
 
-            anchor = max(opened, repo.last_followup_anchor(sn) or opened)
-            due, days_open, interval = is_followup_due(opened, anchor, now=now)
-            if not due:
-                continue
+                due = manual_followup_date(row, repo.last_followup_anchor(sn))
+                if due is None or due > now.date():
+                    continue
+                days_open = exception_days_open(opened, now=now)
+                waiting = row.get("followup_status") == "waiting_customer"
+                interval = CUSTOMER_FOLLOWUP_DAYS if waiting else followup_interval_days(days_open)
 
-            exc_code = (row.get("exception_code") or "").strip()
-            exc_label = (row.get("exception_name_zh") or exc_code or "异常").strip()
-            severity = followup_severity(days_open)
-            title = "异常跟进提醒"
-            message = _build_message(
-                shipment_no=sn,
-                exception_label=exc_label,
-                days_open=days_open,
-            )
-            event_key = f"exception_followup:{sn}:{today_key}"
-            if repo.create_followup_notification(
-                shipment_id=str(row.get("id") or ""),
-                shipment_no=sn,
-                exception_code=exc_code,
-                title=title,
-                message=message,
-                severity=severity,
-                days_open=days_open,
-                followup_interval_days=interval,
-                event_key=event_key,
-            ):
-                created += 1
-                out(f"[异常跟进] 新建待办 {sn}（{days_open} 天 / 每 {interval} 天）")
+                exc_code = (row.get("exception_code") or "").strip()
+                exc_label = (row.get("exception_name_zh") or exc_code or "异常").strip()
+                severity = followup_severity(days_open)
+                title = "待客户回复 · 跟进提醒" if waiting else "异常跟进提醒"
+                message = _build_message(
+                    shipment_no=sn,
+                    exception_label=exc_label,
+                    days_open=days_open,
+                )
+                event_key = f"exception_followup:{sn}:{today_key}"
+                if repo.create_followup_notification(
+                    shipment_id=str(row.get("id") or ""),
+                    shipment_no=sn,
+                    exception_code=exc_code,
+                    title=title,
+                    message=message,
+                    severity=severity,
+                    days_open=days_open,
+                    followup_interval_days=interval,
+                    event_key=event_key,
+                ):
+                    created += 1
+                    created_messages.append(f"[异常跟进] 新建待办 {sn}（已持续 {days_open} 天）")
+        for entry in created_messages:
+            out(entry)
 
         if trigger == "scheduled" or force:
             record_exception_followup_scan_finished(database)

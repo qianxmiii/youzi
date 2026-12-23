@@ -504,7 +504,7 @@ async function load() {
       ...timelinessListParams(filterTimelinessStatus.value),
       riskLevel: filterRiskLevel.value,
       status: filterStatus.value || undefined,
-      hasException: false,
+      hasException: filterShowHistory.value ? false : undefined,
       channelCode: filterChannelCode.value || undefined,
       search: search.value.trim() || undefined,
       limit: pageSize.value,

@@ -50,7 +50,7 @@ async function save() {
     </NSpin>
     <details class="text-sm text-secondary">
       <summary class="cursor-pointer">计算规则</summary>
-      <p class="mt-2">按自然日计算，超过阈值才进入对应等级。主要关注覆盖次要关注，有未关闭人工异常的运单不进入运输关注。</p>
+      <p class="mt-2">按自然日计算，超过阈值才进入对应等级。主要关注覆盖次要关注。待客户回复的运单仍检查节点滞留，其他未关闭的人工异常暂停运输关注。</p>
       <p>缺少起算时间时不推测时长。内部轨迹按记录时间计算。全程运输时效在渠道设置中维护。</p>
     </details>
   </div>

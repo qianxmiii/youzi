@@ -1,33 +1,50 @@
+from datetime import date
+from typing import Literal
+
 from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
 
 from ..context import *
+from ..db.exception_followup import exception_days_open, followup_today, manual_followup_date
 
 router = APIRouter()
 
 
 @router.get("/api/v1/shipment-sla-alerts/manual-exceptions")
 def list_manual_exceptions():
-    from datetime import datetime, timedelta
-    from ..db.exception_duration import _parse_dt
-    from ..db.exception_followup import exception_days_open
     from ..db.shipment_sla import days_since_start
     rows = shipment_exception_followup_repo.list_active_exception_shipments()
     result = []
+    today = followup_today()
     for row in rows:
         opened = row.get("exception_opened_time") or ""
         anchor = shipment_exception_followup_repo.last_followup_anchor(row["shipment_no"])
-        # 上一轮异常的跟进时间不影响本轮异常。
-        anchor = max(opened, anchor or opened)
-        start = _parse_dt(anchor)
         pending = shipment_exception_followup_repo.has_pending_followup(row["shipment_no"])
-        due = (start if pending else start + timedelta(days=7)) if start else None
+        due = manual_followup_date(row, anchor, pending=pending)
         result.append({**row, "daysOpen": exception_days_open(opened),
                        "transportDays": days_since_start(row.get("atd")),
                        "trackingDays": days_since_start(row.get("latest_tracking_time")),
-                       "nextFollowup": due.strftime("%Y-%m-%d") if due else None,
-                       "followupDue": pending or bool(due and datetime.now().date() >= due.date())})
+                       "followupStatus": row.get("followup_status") or "processing",
+                       "waitingFor": row.get("waiting_for") or "",
+                       "nextFollowup": due.isoformat() if due else None,
+                       "followupDue": (pending and not row.get("followup_status")) or bool(due and today >= due)})
     result.sort(key=lambda item: (not item["followupDue"], item["nextFollowup"] or "9999"))
     return {"items": result}
+
+
+class ManualFollowupPlanIn(BaseModel):
+    status: Literal["processing", "needs_action", "waiting_customer"]
+    waitingFor: str = Field(default="", max_length=500)
+    nextFollowup: date | None = None
+
+
+@router.put("/api/v1/shipment-sla-alerts/manual-exceptions/{shipment_id}/follow-up")
+def set_manual_exception_followup(shipment_id: str, body: ManualFollowupPlanIn):
+    if not shipment_exception_followup_repo.set_manual_followup_plan(
+        shipment_id, status=body.status, waiting_for=body.waitingFor.strip(), next_date=body.nextFollowup,
+    ):
+        raise HTTPException(status_code=404, detail="运单不存在或异常已关闭")
+    return {"ok": True}
 
 
 @router.post("/api/v1/shipment-sla-alerts/manual-exceptions/{shipment_id}/follow-up")

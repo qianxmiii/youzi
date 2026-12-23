@@ -11,6 +11,9 @@ from .connection import Database
 from .datetime_util import now_str
 from .shipment_sla import (
     ACTIVE_STATUSES,
+    ALERT_ARRIVAL_NO_DELIVERY,
+    ALERT_DEST_WAREHOUSE_NO_DISPATCH,
+    ALERT_WAREHOUSE_NO_DEPARTURE,
     RISK_OVERDUE,
     RISK_SEVERE_OVERDUE,
     STATUS_ACKNOWLEDGED,
@@ -37,6 +40,7 @@ from .shipment_sla_alerts_table import TABLE_NAME
 from .shipment_sla_alert_followups_table import TABLE_NAME as FOLLOWUPS_TABLE
 from .channel_sla_rules_table import TABLE_NAME as RULES_TABLE
 from .shipment_exception_events_table import TABLE_NAME as EXCEPTION_EVENTS_TABLE
+from .shipment_exception_followup_table import WAITING_CUSTOMER_SQL
 from .shipment_exception_phase import PHASE_POST_PORT, PHASE_PRE_PORT
 from .shipment_order_status import WORKSPACE_TRANSIT, workspace_status_filter_sql
 from .shipments_table import TABLE_NAME as SHIPMENTS_TABLE
@@ -46,7 +50,9 @@ CARRIER_CODES_TABLE = "carrier_codes"
 
 _TRANSIT_SQL, _TRANSIT_PARAMS = workspace_status_filter_sql(WORKSPACE_TRANSIT)
 _TRANSPORT_ELIGIBLE_SQL = (
-    "TRIM(COALESCE(s.exception_code, '')) = '' AND "
+    f"""(TRIM(COALESCE(s.exception_code, '')) = ''
+        OR (a.alert_type IN ('{ALERT_WAREHOUSE_NO_DEPARTURE}', '{ALERT_ARRIVAL_NO_DELIVERY}', '{ALERT_DEST_WAREHOUSE_NO_DISPATCH}')
+            AND {WAITING_CUSTOMER_SQL})) AND """
     + sql_sla_not_delivered("s.route_status")
 )
 
@@ -460,7 +466,7 @@ class ShipmentSlaAlertsRepository:
                        expected_delivery_time, delivered_time, route_status,
                        route_warehouse_in_time, route_arrived_pod_time,
                        route_dest_transit_warehouse_time,
-                       status_code, exception_code,
+                       status_code, exception_code, {WAITING_CUSTOMER_SQL} AS waiting_customer,
                        {LATEST_INTERNAL_LOG_DESC} AS latest_tracking_desc,
                        {LATEST_INTERNAL_LOG_TIME} AS latest_tracking_time
                 FROM {SHIPMENTS_TABLE} s

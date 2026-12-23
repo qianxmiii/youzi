@@ -356,8 +356,9 @@ def scan_shipment_sla_alerts(
                 resolved += n
                 continue
 
-            # 人工异常期间暂停运输扫描，保留原预警状态供关闭后恢复。
-            if (row.get("exception_code") or "").strip():
+            # 待客户回复仍检查节点滞留，其他人工异常暂停扫描。
+            manual = bool((row.get("exception_code") or "").strip())
+            if manual and not row.get("waiting_customer"):
                 continue
             channel_code = (row.get("channel_code") or "").strip()
             carrier_code = (row.get("carrier_code") or "").strip()
@@ -399,6 +400,11 @@ def scan_shipment_sla_alerts(
                 today=today,
                 thresholds=thresholds,
             )
+            created += wh_c + ar_c + dw_c
+            updated += wh_u + ar_u + dw_u
+            resolved += wh_r + ar_r + dw_r
+            if manual:
+                continue
             dt_c, dt_u, dt_r = _scan_delivery_time(
                 alerts_repo,
                 rules_by_channel,
@@ -419,9 +425,9 @@ def scan_shipment_sla_alerts(
                 updated += int(not is_new)
             else:
                 resolved += alerts_repo.resolve_open_for_shipment(shipment_id, alert_type=ALERT_TRACKING_STALE)
-            created += wh_c + ar_c + dw_c + dt_c
-            updated += wh_u + ar_u + dw_u + dt_u
-            resolved += wh_r + ar_r + dw_r + dt_r
+            created += dt_c
+            updated += dt_u
+            resolved += dt_r
 
         if trigger == "scheduled" or force:
             record_sla_scan_finished(database)

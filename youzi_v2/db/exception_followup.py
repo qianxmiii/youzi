@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime, timedelta, timezone
 
 from .exception_duration import _parse_dt
 
@@ -10,6 +10,20 @@ from .exception_duration import _parse_dt
 FOLLOWUP_TIER_UNDER_10_DAYS = 7
 FOLLOWUP_TIER_FROM_10_DAYS = 7
 FOLLOWUP_TIER_FROM_20_DAYS = 7
+CUSTOMER_FOLLOWUP_DAYS = 3
+
+
+def followup_today() -> date:
+    return datetime.now(timezone(timedelta(hours=8))).date()
+
+
+def manual_followup_date(row: dict, anchor: str | None, *, pending: bool = False) -> date | None:
+    status = row.get("followup_status")
+    if status in ("waiting_customer", "needs_action"):
+        return date.fromisoformat(row["followup_date"])
+    opened = row.get("exception_opened_time") or ""
+    start = _parse_dt(max(opened, anchor or opened))
+    return start.date() + timedelta(days=0 if pending else followup_interval_days(0)) if start else None
 
 
 def exception_days_open(opened_time: str, *, now: datetime | None = None) -> int:

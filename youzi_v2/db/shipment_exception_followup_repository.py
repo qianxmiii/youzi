@@ -4,19 +4,23 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
+from datetime import date, timedelta
 from typing import Any
 
 from .connection import Database
 from .datetime_util import now_str
+from .exception_followup import CUSTOMER_FOLLOWUP_DAYS, followup_interval_days, followup_today
 from .internal_tracking_logs_table import LATEST_INTERNAL_LOG_JOIN, LATEST_INTERNAL_LOG_TIME
 from .shipment_order_status import WORKSPACE_TRANSIT, workspace_status_filter_sql
 from .shipment_sla import sql_sla_delivered, sql_sla_not_delivered
 from .shipments_table import TABLE_NAME as SHIPMENTS_TABLE
-from .shipment_exception_followup_table import TABLE_NAME
+from .shipment_exception_followup_table import PLAN_TABLE, TABLE_NAME
 
 EXCEPTION_CODES_TABLE = "shipment_exception_codes"
 _TRANSIT_SQL, _TRANSIT_PARAMS = workspace_status_filter_sql(WORKSPACE_TRANSIT)
 _ACTIVE_TRANSIT_SQL = f"{_TRANSIT_SQL} AND {sql_sla_not_delivered('s.route_status')}"
+_PLAN_JOIN = f"""LEFT JOIN {PLAN_TABLE} p ON p.shipment_id = s.id
+    AND p.exception_code = s.exception_code AND p.opened_time = COALESCE(s.exception_opened_time, '')"""
 
 
 def _format_followup_display_message(row: sqlite3.Row) -> str:
@@ -70,10 +74,12 @@ class ShipmentExceptionFollowupRepository:
                 f"""
                 SELECT s.id, s.shipment_no, s.exception_code, s.exception_opened_time,
                        s.customer, s.atd, {LATEST_INTERNAL_LOG_TIME} AS latest_tracking_time,
-                       COALESCE(ec.name_zh, s.exception_code) AS exception_name_zh
+                       COALESCE(ec.name_zh, s.exception_code) AS exception_name_zh,
+                       p.status AS followup_status, p.waiting_for, p.next_date AS followup_date
                 FROM {SHIPMENTS_TABLE} s
                 {LATEST_INTERNAL_LOG_JOIN}
                 LEFT JOIN {EXCEPTION_CODES_TABLE} ec ON ec.code = s.exception_code
+                {_PLAN_JOIN}
                 WHERE s.exception_code IS NOT NULL AND TRIM(s.exception_code) != ''
                   AND {_ACTIVE_TRANSIT_SQL}
                 ORDER BY s.shipment_no
@@ -105,30 +111,67 @@ class ShipmentExceptionFollowupRepository:
 
     def record_manual_followup(self, shipment_id: str) -> bool:
         """原子记录跟进并处理已有待办；不关闭运单异常。"""
+        return self._update_manual_followup(shipment_id)
+
+    def set_manual_followup_plan(
+        self, shipment_id: str, *, status: str, waiting_for: str, next_date: date | None
+    ) -> bool:
+        return self._update_manual_followup(shipment_id, status=status, waiting_for=waiting_for, next_date=next_date)
+
+    def _update_manual_followup(
+        self, shipment_id: str, *, status: str | None = None, waiting_for: str = "", next_date: date | None = None
+    ) -> bool:
         now = now_str()
+        today = followup_today()
         with self._database.lock:
             row = self._conn.execute(
-                f"""SELECT s.shipment_no, s.exception_code FROM {SHIPMENTS_TABLE} s
+                f"""SELECT s.shipment_no, s.exception_code, COALESCE(s.exception_opened_time, '') AS opened_time,
+                           p.status FROM {SHIPMENTS_TABLE} s
+                    {_PLAN_JOIN}
                     WHERE s.id = ? AND {_ACTIVE_TRANSIT_SQL}""",
                 (shipment_id, *_TRANSIT_PARAMS),
             ).fetchone()
             if not row or not (row["exception_code"] or "").strip():
                 return False
             try:
+                record = status is None
+                if record:
+                    status = "waiting_customer" if row["status"] == "waiting_customer" else "processing"
+                interval = CUSTOMER_FOLLOWUP_DAYS if status == "waiting_customer" else followup_interval_days(0)
+                if status == "processing":
+                    self._conn.execute(f"DELETE FROM {PLAN_TABLE} WHERE shipment_id = ?", (shipment_id,))
+                elif record:
+                    self._conn.execute(
+                        f"UPDATE {PLAN_TABLE} SET next_date = ? WHERE shipment_id = ?",
+                        ((today + timedelta(days=interval)).isoformat(), shipment_id),
+                    )
+                else:
+                    scheduled = (next_date or today + timedelta(days=interval)) if status == "waiting_customer" else today
+                    self._conn.execute(
+                        f"""INSERT INTO {PLAN_TABLE} (
+                              shipment_id, exception_code, opened_time, status, waiting_for, next_date
+                            ) VALUES (?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(shipment_id) DO UPDATE SET
+                              exception_code = excluded.exception_code, opened_time = excluded.opened_time,
+                              status = excluded.status, waiting_for = excluded.waiting_for, next_date = excluded.next_date""",
+                        (shipment_id, row["exception_code"], row["opened_time"], status,
+                         waiting_for if status == "waiting_customer" else "", scheduled.isoformat()),
+                    )
                 self._conn.execute(
                     f"UPDATE {TABLE_NAME} SET resolved_at = ?, read_at = ?, updated_time = ? "
                     "WHERE shipment_no = ? AND TRIM(COALESCE(resolved_at, '')) = ''",
                     (now, now, now, row["shipment_no"]),
                 )
-                self._conn.execute(
-                    f"""INSERT INTO {TABLE_NAME} (
-                        id, shipment_id, shipment_no, exception_code, severity, title, message,
-                        days_open, followup_interval_days, event_key, triggered_at, read_at,
-                        resolved_at, created_time, updated_time
-                    ) VALUES (?, ?, ?, ?, 'info', '人工异常已跟进', '', 0, 7, ?, ?, ?, ?, ?, ?)""",
-                    (str(uuid.uuid4()), shipment_id, row["shipment_no"], row["exception_code"],
-                     f"manual-followup:{uuid.uuid4()}", now, now, now, now, now),
-                )
+                if record:
+                    self._conn.execute(
+                        f"""INSERT INTO {TABLE_NAME} (
+                            id, shipment_id, shipment_no, exception_code, severity, title, message,
+                            days_open, followup_interval_days, event_key, triggered_at, read_at,
+                            resolved_at, created_time, updated_time
+                        ) VALUES (?, ?, ?, ?, 'info', '人工异常已跟进', '', 0, ?, ?, ?, ?, ?, ?, ?)""",
+                        (str(uuid.uuid4()), shipment_id, row["shipment_no"], row["exception_code"],
+                         interval, f"manual-followup:{uuid.uuid4()}", now, now, now, now, now),
+                    )
                 self._conn.commit()
             except Exception:
                 self._conn.rollback()

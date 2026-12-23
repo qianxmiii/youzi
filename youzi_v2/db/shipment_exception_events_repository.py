@@ -9,6 +9,7 @@ from typing import Any
 from .connection import Database
 from .datetime_util import now_str, normalize_tracking_time
 from .shipment_exception_events_table import TABLE_NAME as EVENTS_TABLE
+from .shipment_exception_followup_table import PLAN_TABLE
 from .shipments_table import TABLE_NAME as SHIPMENTS_TABLE
 from .exception_duration import duration_seconds, format_duration
 
@@ -153,6 +154,7 @@ class ShipmentExceptionEventsRepository:
                         """,
                         (code, opened_at, now, sn),
                     )
+                    self._conn.execute(f"DELETE FROM {PLAN_TABLE} WHERE shipment_id = ?", (ship["id"],))
                     opened += 1
                 except Exception as exc:  # noqa: BLE001
                     errors.append({"shipmentNo": sn, "message": str(exc)})
@@ -180,7 +182,7 @@ class ShipmentExceptionEventsRepository:
                 try:
                     ship = self._conn.execute(
                         f"""
-                        SELECT exception_code, exception_opened_time
+                        SELECT id, exception_code, exception_opened_time
                         FROM {SHIPMENTS_TABLE} WHERE shipment_no = ?
                         """,
                         (sn,),
@@ -232,6 +234,7 @@ class ShipmentExceptionEventsRepository:
                         """,
                         (now, sn),
                     )
+                    self._conn.execute(f"DELETE FROM {PLAN_TABLE} WHERE shipment_id = ?", (ship["id"],))
                     closed += 1
                 except Exception as exc:  # noqa: BLE001
                     errors.append({"shipmentNo": sn, "message": str(exc)})

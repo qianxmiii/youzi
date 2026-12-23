@@ -5,6 +5,12 @@ from __future__ import annotations
 import sqlite3
 
 TABLE_NAME = "shipment_exception_followup_notifications"
+PLAN_TABLE = "shipment_exception_followup_plans"
+WAITING_CUSTOMER_SQL = f"""EXISTS (
+    SELECT 1 FROM {PLAN_TABLE} p WHERE p.shipment_id = s.id
+      AND p.exception_code = s.exception_code AND p.opened_time = COALESCE(s.exception_opened_time, '')
+      AND p.status = 'waiting_customer'
+)"""
 
 _CREATE_SQL = f"""
 CREATE TABLE {TABLE_NAME} (
@@ -37,6 +43,16 @@ _INDEXES = [
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
+    conn.execute(f"""
+        CREATE TABLE IF NOT EXISTS {PLAN_TABLE} (
+            shipment_id TEXT PRIMARY KEY,
+            exception_code TEXT NOT NULL,
+            opened_time TEXT NOT NULL,
+            status TEXT NOT NULL,
+            waiting_for TEXT NOT NULL,
+            next_date TEXT NOT NULL
+        )
+    """)
     cur = conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name=?",
         (TABLE_NAME,),

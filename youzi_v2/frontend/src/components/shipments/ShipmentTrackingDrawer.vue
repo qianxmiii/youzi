@@ -305,6 +305,10 @@ async function refreshAfterRouteAdd() {
                 <dt class="section-label">件数</dt>
                 <dd class="section-value">{{ packageCountText }}</dd>
               </div>
+              <div class="meta-split-cell meta-channel">
+                <dt class="section-label">渠道</dt>
+                <dd class="section-value">{{ shipment.channelNameZh?.trim() || shipment.channelCode?.trim() || '—' }}</dd>
+              </div>
               <div class="meta-split-cell">
                 <dt class="section-label">承运商</dt>
                 <dd class="section-value meta-carrier flex items-center gap-2">
@@ -714,10 +718,17 @@ async function refreshAfterRouteAdd() {
   overflow-wrap: anywhere;
 }
 
+@container (width < 33rem) {
+  .meta-channel {
+    order: -1;
+    grid-column: 1 / -1;
+  }
+}
+
 @container (min-width: 33rem) {
   .meta-list {
     display: grid;
-    grid-template-columns: 0.7fr 1.5fr 1fr 1.1fr;
+    grid-template-columns: 0.65fr 1.8fr 1.3fr 1fr 1fr;
     gap: 0.75rem;
   }
   .meta-item--split { display: contents; }

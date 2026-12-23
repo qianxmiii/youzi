@@ -103,6 +103,16 @@ export function formatShipmentDetailsCopyText(rows: Shipment[]): string {
   return [header, ...body].join('\n')
 }
 
+export function formatShipmentChannels(rows: Shipment[]) {
+  let missing = 0
+  const lines = rows.map(row => {
+    const name = row.channelNameZh?.trim().replace(/[\r\n\t]+/g, ' ')
+    if (!name) missing++
+    return `${row.shipmentNo.trim()} ${name || '—'}`
+  })
+  return { text: lines.join('\n'), missing }
+}
+
 export function formatCtnsForCopy(ctns: number | null | undefined): string {
   if (ctns === null || ctns === undefined) return ''
   return `${ctns}${ctns > 1 ? 'ctns' : 'ctn'}`

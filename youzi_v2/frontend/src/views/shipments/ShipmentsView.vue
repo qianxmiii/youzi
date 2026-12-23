@@ -22,7 +22,10 @@ import {
 } from 'naive-ui'
 import ShipmentSchemes from '@/components/shipments/ShipmentSchemes.vue'
 import { computed, h, nextTick, onMounted, reactive, ref, watch } from 'vue'
-import { ChevronDown, Copy, Ellipsis, MessageSquareText, PackageCheck, Signpost, Tag } from 'lucide-vue-next'
+import {
+  Box, CalendarDays, ChevronDown, ClipboardList, Copy, Ellipsis, Hash, MapPin,
+  MessageSquareText, PackageCheck, Scale, Settings, Signpost, Tag, Truck, type LucideIcon,
+} from 'lucide-vue-next'
 import { ICON_STROKE } from '@/constants/icons'
 import { api } from '@/api/client'
 import ShipmentMarkManagerModal from '@/components/shipments/ShipmentMarkManagerModal.vue'
@@ -151,12 +154,11 @@ import {
 } from '@/utils/dpsExportWithProgress'
 import { hasEffectiveInternalTracking } from '@/utils/internalTracking'
 import {
-  formatCtnsForCopy,
+  formatShipmentDetailSummaryLine,
+  formatShipmentChannels,
   formatPreportShipmentDataCopyText,
   formatShipmentDetailSummaryCopyText,
   formatShipmentTrackingNumbersCopyText,
-  joinEqualsParts,
-  shipmentDetailIdentifierPartsForCopy,
 } from '@/utils/shipmentCopyFormat'
 import { formatLastMileTooltip, resolveLastMileTracking } from '@/utils/lastMileTracking'
 import {
@@ -1141,7 +1143,6 @@ const advancedOnlyActiveCount = computed(() => {
   if (advCustomerShipmentIds.value.trim()) n++
   if (filterCarrier.value) n++
   if (isPreportWorkspace.value && markFilter.value.length) n++
-  if (!isPreportWorkspace.value && filterCountry.value) n++
   if (filterChannelNameZh.value) n++
   if (filterCustomerNo.value) n++
   if (filterDestinationPort.value) n++
@@ -1178,6 +1179,18 @@ const advancedOnlyActiveCount = computed(() => {
   }
   return n
 })
+
+function renderNameAndCode(label: string, rawCode?: string | null) {
+  if (label === '—') return label
+  const code = rawCode?.trim()
+  return h(NTooltip, { placement: 'top' }, {
+    trigger: () => h('span', { class: 'block truncate cursor-default' }, label),
+    default: () => h('div', { class: 'max-w-xs break-words' }, [
+      h('div', label),
+      code && code !== label ? h('div', { class: 'text-xs opacity-80' }, code) : null,
+    ]),
+  })
+}
 
 function channelDisplayLabel(row: Shipment): string {
   const zh = row.channelNameZh?.trim()
@@ -2816,6 +2829,19 @@ async function handleSyncAllRouteStatus() {
   }
 }
 
+async function copySelectedShipmentChannels() {
+  const rows = selectedRows.value
+  if (!rows.length) return message.warning('请先勾选运单')
+  const { text, missing } = formatShipmentChannels(rows)
+  try {
+    await navigator.clipboard.writeText(text)
+    if (missing) message.warning(`已复制 ${rows.length} 票，其中 ${missing} 票缺少中文渠道名，已用「—」代替`)
+    else message.success(`已复制 ${rows.length} 票运单号和中文渠道名`)
+  } catch {
+    message.error('复制失败，请检查浏览器权限')
+  }
+}
+
 async function copySelectedShipmentNos() {
   const rows = selectedRows.value
   if (!rows.length) {
@@ -2882,17 +2908,14 @@ function formatDateCell(value: string | null | undefined): string {
   return v.length > 10 ? v.slice(0, 10) : v
 }
 
-/** 复制格式：运单号 + 标识段 + 地址 + 件数 → 物流时间 → 物流轨迹 */
+const standardDetailOptions = { includeRefShipmentNo: false } as const
+
+/** 普通运单明细 → 物流时间 → 物流轨迹 */
 function formatTrackingCopyBlock(
   row: Shipment,
   tracking: { desc: string; time: string },
 ): string {
-  const head = joinEqualsParts([
-    row.shipmentNo,
-    ...shipmentDetailIdentifierPartsForCopy(row),
-    row.addressCode,
-    formatCtnsForCopy(row.ctns),
-  ])
+  const head = formatShipmentDetailSummaryLine(row, standardDetailOptions)
   return `${head}\n${tracking.time}\n${tracking.desc}`
 }
 
@@ -3055,27 +3078,61 @@ async function copySelectedDW() {
   finally { copyingDW.value = false }
 }
 
-const copyDropdownOptions = computed((): DropdownOption[] => {
-  const items: DropdownOption[] = [
-    { label: '复制DW', key: 'deliveryWindowCopy', disabled: selectedRows.value.length === 0 || copyingDW.value },
-    { label: 'DW窗口设置', key: 'deliveryWindowSettings', disabled: selectedRows.value.length !== 1 },
-    { label: '数据', key: 'preportData' },
-    { label: '数据（按方）', key: 'preportDataCbm' },
-    { label: '最新轨迹', key: 'latestTracking' },
-    { label: '转单号', key: 'trackingNumbers' },
-    { label: '运单明细', key: 'detailSummary' },
-    { label: '运单明细（客户）', key: 'detailSummaryByCustomer' },
-    { label: '运单明细（带关联单号）', key: 'detailSummaryWithRef' },
-    { label: '运单明细（客户+关联单号）', key: 'detailSummaryByCustomerWithRef' },
-  ]
-  return items
-})
+function copyMenuIcon(icon: LucideIcon) {
+  return () => h(icon, { size: 15, strokeWidth: ICON_STROKE, 'aria-hidden': 'true' })
+}
+
+const copyMenuProps = () => ({ style: 'min-width: 184px' })
+const copyDropdownOptions = computed((): DropdownOption[] => [
+  {
+    type: 'group', key: 'common', label: '常用复制',
+    children: [
+      {
+        label: '运单明细', key: 'details', icon: copyMenuIcon(ClipboardList),
+        children: [
+          { label: '标准明细', key: 'detailSummary' },
+          { label: '带客户名称', key: 'detailSummaryByCustomer' },
+          { label: '带关联单号', key: 'detailSummaryWithRef' },
+          { label: '客户名称 + 关联单号', key: 'detailSummaryByCustomerWithRef' },
+        ],
+      },
+      { label: '仅运单号', key: 'shipmentNos', icon: copyMenuIcon(Hash) },
+      { label: '运单渠道', key: 'shipmentChannels', icon: copyMenuIcon(Signpost) },
+      { label: '最新轨迹', key: 'latestTracking', icon: copyMenuIcon(MapPin) },
+      { label: '转单号', key: 'trackingNumbers', icon: copyMenuIcon(Truck) },
+    ],
+  },
+  { type: 'divider', key: 'beforeData' },
+  {
+    type: 'group', key: 'data', label: '数据确认',
+    children: [
+      { label: '按重量', key: 'preportData', icon: copyMenuIcon(Scale) },
+      { label: '按体积', key: 'preportDataCbm', icon: copyMenuIcon(Box) },
+    ],
+  },
+  { type: 'divider', key: 'beforeDW' },
+  {
+    type: 'group', key: 'deliveryWindow', label: '送仓预约',
+    children: [
+      {
+        label: '复制 DW', key: 'deliveryWindowCopy', icon: copyMenuIcon(CalendarDays),
+        disabled: !selectedRows.value.length || copyingDW.value,
+      },
+      {
+        label: 'DW 窗口设置', key: 'deliveryWindowSettings', icon: copyMenuIcon(Settings),
+        disabled: selectedRows.value.length !== 1,
+      },
+    ],
+  },
+])
 
 function handleCopyMenuSelect(key: string | number) {
-  if (key === 'deliveryWindowCopy') void copySelectedDW()
+  if (key === 'shipmentNos') void copySelectedShipmentNos()
+  else if (key === 'shipmentChannels') void copySelectedShipmentChannels()
+  else if (key === 'deliveryWindowCopy') void copySelectedDW()
   else if (key === 'deliveryWindowSettings') openDeliveryWindow()
-  else if (key === 'detailSummary') void copySelectedShipmentDetailSummary()
-  else if (key === 'detailSummaryByCustomer') void copySelectedShipmentDetailSummary({ groupByCustomer: true })
+  else if (key === 'detailSummary') void copySelectedShipmentDetailSummary(standardDetailOptions)
+  else if (key === 'detailSummaryByCustomer') void copySelectedShipmentDetailSummary({ groupByCustomer: true, includeRefShipmentNo: false })
   else if (key === 'detailSummaryWithRef') void copySelectedShipmentDetailSummary({ includeRefShipmentNo: true })
   else if (key === 'detailSummaryByCustomerWithRef') void copySelectedShipmentDetailSummary({ groupByCustomer: true, includeRefShipmentNo: true })
   else if (key === 'preportData') void copySelectedPreportShipmentData()
@@ -3385,44 +3442,15 @@ const optionalColumnDefs = computed((): Record<string, DataTableColumns<Shipment
     title: '渠道',
     key: 'channelCode',
     width: 160,
-    ellipsis: { tooltip: true },
-    render: (row) => {
-      const label = channelDisplayLabel(row)
-      const code = row.channelCode?.trim()
-      if (!code || label === code) {
-        return h('span', label)
-      }
-      return h(
-        NTooltip,
-        { placement: 'top' },
-        {
-          trigger: () => h('span', { class: 'cursor-default' }, label),
-          default: () => code,
-        },
-      )
-    },
+    render: row => renderNameAndCode(channelDisplayLabel(row), row.channelCode),
   },
   carrierCode: {
     title: '承运商',
     key: 'carrierCode',
     width: 90,
-    ellipsis: { tooltip: true },
-    render: (row) => {
-      if (!carrierVisible.value) return h('span', '***')
-      const label = carrierDisplayLabel(row)
-      const code = row.carrierCode?.trim()
-      if (!code || label === code) {
-        return h('span', label)
-      }
-      return h(
-        NTooltip,
-        { placement: 'top' },
-        {
-          trigger: () => h('span', { class: 'cursor-default' }, label),
-          default: () => code,
-        },
-      )
-    },
+    render: row => carrierVisible.value
+      ? renderNameAndCode(carrierDisplayLabel(row), row.carrierCode)
+      : '***',
   },
   addressCode: {
     title: '派送仓库',
@@ -4059,7 +4087,6 @@ useWorkspaceRefresh(() => {
             @update:value="onFiltersChanged"
           />
           <NSelect
-            v-if="isPreportWorkspace"
             v-model:value="filterCountry"
             :options="countryOptions"
             placeholder="国家"
@@ -4131,11 +4158,25 @@ useWorkspaceRefresh(() => {
         <NButton size="small" quaternary @click="clearSelection">取消选择</NButton>
       </div>
       <NSpace size="small">
-        <NDropdown trigger="hover" :options="copyDropdownOptions" @select="handleCopyMenuSelect">
-          <NButton size="small" title="复制选中运单号（换行）" @click="copySelectedShipmentNos">
-            复制
+        <NButtonGroup size="small">
+          <NButton title="复制标准运单明细" @click="copySelectedShipmentDetailSummary(standardDetailOptions)">
+            <template #icon><Copy :size="14" :stroke-width="ICON_STROKE" aria-hidden="true" /></template>
+            复制明细
           </NButton>
-        </NDropdown>
+          <NDropdown
+            trigger="hover"
+            placement="top-start"
+            size="small"
+            :options="copyDropdownOptions"
+            :menu-props="copyMenuProps"
+            :theme-overrides="{ optionColorHover: 'rgba(139, 92, 246, 0.13)', groupHeaderTextColor: 'var(--color-muted)' }"
+            @select="handleCopyMenuSelect"
+          >
+            <NButton aria-label="更多复制选项" aria-haspopup="menu">
+              <template #icon><ChevronDown :size="14" :stroke-width="ICON_STROKE" aria-hidden="true" /></template>
+            </NButton>
+          </NDropdown>
+        </NButtonGroup>
         <NButton
           size="small"
           title="核对选中运单的产品箱数与运单件数，最多 50 票"
@@ -4449,7 +4490,7 @@ useWorkspaceRefresh(() => {
       :has-group-filter-options="hasGroupFilterOptions"
       :group-filter-options="groupFilterOptions"
       :rule-type-filter-options="ruleTypeFilterOptions"
-      :hide-country="isPreportWorkspace"
+      hide-country
       @apply="onFiltersChanged"
     />
 

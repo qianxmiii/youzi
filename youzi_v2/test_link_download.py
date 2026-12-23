@@ -5,6 +5,7 @@ import tempfile
 import threading
 import time
 import unittest
+import uuid
 import zipfile
 from contextlib import nullcontext
 from pathlib import Path
@@ -110,7 +111,6 @@ class LinkDownloadTests(unittest.TestCase):
             self.assertIn('网页',result['message'])
 
     def test_cleanup_is_scoped_to_registered_expired_uuid(self):
-        import uuid
         job_id=str(uuid.uuid4())
         job={'id':job_id,'created':time.time()-service.RETENTION_SEC-1,'status':'done','rows':service.validate_rows([{'shipmentNo':'EXAMPLE','url':HOST}])}
         service._save(self.db,job)
@@ -119,6 +119,37 @@ class LinkDownloadTests(unittest.TestCase):
             service.purge_expired_files(self.db,root)
             remove.assert_called_once_with(root/job_id)
         self.assertEqual(len(list_tasks(self.db)),1)
+
+    def test_manual_cache_cleanup_preserves_active_files_and_history(self):
+        started = time.time()
+        finished = str(uuid.uuid4())
+        running = str(uuid.uuid4())
+        unknown = str(uuid.uuid4())
+        rows = service.validate_rows([{'shipmentNo': 'EXAMPLE', 'url': HOST}])
+        rows[0].update(status='success', filename='EXAMPLE.zip')
+        service._save(self.db, {'id': finished, 'created': started, 'status': 'done', 'rows': rows})
+        service._save(self.db, {'id': running, 'created': started, 'status': 'running', 'rows': rows})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for job_id in (finished, running, unknown):
+                folder = root / job_id
+                folder.mkdir()
+                for filename in ('EXAMPLE.zip', 'bundle.zip', 'incomplete.zip.part', 'keep.txt'):
+                    (folder / filename).write_bytes(b'test')
+            with patch.object(service, '_active', {running}):
+                expected = {'files': 3, 'bytes': 12, 'skipped': 0}
+                self.assertEqual(service.download_cache(self.db, root), expected)
+                self.assertTrue((root / finished / 'bundle.zip').exists())
+                self.assertEqual(service.download_cache(self.db, root, clear=True), expected)
+                self.assertEqual(service.download_cache(self.db, root, clear=True)['files'], 0)
+                self.assertTrue((root / running / 'incomplete.zip.part').exists())
+                self.assertTrue((root / unknown / 'bundle.zip').exists())
+                self.assertEqual(list((root / finished).iterdir()), [root / finished / 'keep.txt'])
+                restored = service.get_job(self.db, finished, root)
+                self.assertFalse(restored['expired'])
+                self.assertFalse(restored['bundleAvailable'])
+                self.assertFalse(restored['rows'][0]['fileAvailable'])
+                self.assertEqual(len(list_tasks(self.db)), 2)
 
     def test_failed_transfer_cleans_partial_and_keeps_existing_completed_zip(self):
         class Context:

@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
-import { NInput, NButton, NProgress, NPopover, useMessage } from 'naive-ui'
+import { NInput, NButton, NProgress, NPopover, useDialog, useMessage } from 'naive-ui'
 import { api } from '@/api/client'
 import { loadTaskHistory } from '@/composables/useRunningTasks'
 import { parseLinkText, checkLinkRow, type LinkRow, type LinkRule, defaultLinkRules } from '@/utils/linkDownload'
-type Job = { id:string; created:number; status:string; expired?:boolean; rows:(LinkRow & {status:string; message:string; filename?:string})[] }
+type Job = { id:string; created:number; status:string; expired?:boolean; bundleAvailable?:boolean; rows:(LinkRow & {status:string; message:string; filename?:string; fileAvailable?:boolean})[] }
+type CacheSummary = { files:number; bytes:number; skipped:number }
 const route = useRoute()
 const message = useMessage()
+const dialog = useDialog()
 const rules = ref<LinkRule[]>(defaultLinkRules)
 const text = ref('')
 const rows = ref<LinkRow[]>([{shipmentNo:'',url:''}])
@@ -18,6 +20,8 @@ const job = ref<Job | null>(null)
 const history = ref<Job[]>([])
 const error = ref('')
 const checking = ref(false)
+const checkingCache = ref(false)
+const cacheUrl = '/api/v1/tools/link-download/cache'
 let timer: ReturnType<typeof setTimeout> | undefined
 let alive = true
 const rowErrors = computed(() => rows.value.map(row => checkLinkRow(row,rows.value,rules.value)))
@@ -25,6 +29,11 @@ const valid = computed(() => rows.value.filter((_,i) => !rowErrors.value[i]))
 const done = computed(() => job.value?.rows.filter(r => ['success','failed'].includes(r.status)).length || 0)
 const success = computed(() => job.value?.rows.filter(r => r.status === 'success').length || 0)
 const failures = computed(() => job.value?.rows.filter(r => r.status === 'failed') || [])
+const cacheCleared = computed(() => {
+  const current = job.value
+  return current?.bundleAvailable === false && success.value > 0
+    && current.rows.filter(row => row.status === 'success').every(row => row.fileAvailable === false)
+})
 watch(text, value => {
   if (dirty.value) { pending.value = true; return }
   rows.value = parseLinkText(value)
@@ -45,6 +54,46 @@ function viewUrl(row:LinkRow) {
 async function histories() {
   const data = await api<{items:Job[]}>('/api/v1/tools/link-download/jobs')
   history.value = data.items
+}
+function displaySize(bytes: number) {
+  return bytes < 1024
+    ? `${bytes} B`
+    : new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
+      .format(bytes / (bytes < 1024 ** 2 ? 1024 : 1024 ** 2)) + (bytes < 1024 ** 2 ? ' KB' : ' MB')
+}
+async function confirmCacheCleanup() {
+  checkingCache.value = true
+  try {
+    const preview = await api<CacheSummary>(cacheUrl, { retry: 0 })
+    if (!preview.files) {
+      message.info(preview.skipped ? '部分缓存暂时无法读取，请稍后重试' : '当前没有可清理的下载缓存')
+      return
+    }
+    dialog.warning({
+      title: '清理下载缓存',
+      content: `预计清理 ${preview.files} 个文件，释放 ${displaySize(preview.bytes)}。已结束任务的 ZIP（含未过期文件）和残留临时文件将被删除，任务记录及正在执行的任务会保留。`,
+      positiveText: '确认清理',
+      negativeText: '取消',
+      onPositiveClick: async () => {
+        checkingCache.value = true
+        try {
+          const result = await api<CacheSummary>(cacheUrl, { method: 'DELETE', retry: 0 })
+          const summary = `已清理 ${result.files} 个文件，释放 ${displaySize(result.bytes)}`
+          if (result.skipped) message.warning(`${summary}，部分文件暂时无法清理`)
+          else message.success(summary)
+          if (job.value) await openJob(job.value.id)
+        } catch {
+          message.error('缓存清理请求失败，请重新查看缓存')
+        } finally {
+          checkingCache.value = false
+        }
+      },
+    })
+  } catch {
+    message.error('无法读取缓存大小，请稍后重试')
+  } finally {
+    checkingCache.value = false
+  }
 }
 async function openJob(id:string) {
   if (checking.value) return
@@ -96,7 +145,10 @@ onUnmounted(() => { alive = false; if (timer) clearTimeout(timer) })
   <div class="flex min-h-0 flex-col gap-2 overflow-auto pb-3">
     <div class="flex shrink-0 items-center justify-between gap-3">
       <h1 class="page-h2">链接批量下载</h1>
-      <RouterLink class="text-xs text-[var(--color-accent-text)] hover:underline" to="/tools">返回工具中心</RouterLink>
+      <div class="flex items-center gap-3">
+        <NButton size="small" :loading="checkingCache" @click="confirmCacheCleanup">清理缓存</NButton>
+        <RouterLink class="text-xs text-[var(--color-accent-text)] hover:underline" to="/tools">返回工具中心</RouterLink>
+      </div>
     </div>
     <section class="panel shrink-0 p-3">
       <NInput v-model:value="text" type="textarea" :autosize="{minRows:2,maxRows:7}" placeholder="每行：运单号 = 查看链接（支持空格分隔）" />
@@ -110,10 +162,10 @@ onUnmounted(() => { alive = false; if (timer) clearTimeout(timer) })
     <p v-if="error" class="text-sm text-amber-600">{{ error }}</p>
     <section v-if="job" class="panel shrink-0 p-3">
       <div class="flex flex-wrap justify-between gap-3"><h2 class="font-semibold">{{ job.status === 'running' ? '下载中' : '下载结果' }} · {{ new Date(job.created*1000).toLocaleString() }}</h2><NButton size="small" :loading="checking" @click="openJob(job.id)">刷新</NButton></div>
-      <p class="my-2 text-sm">已处理 {{ done }}/{{ job.rows.length }} · 成功 {{ success }} · 失败 {{ failures.length }}<span v-if="job.expired" class="text-amber-600"> · 文件已过期，需重新下载</span></p>
+      <p class="my-2 text-sm">已处理 {{ done }}/{{ job.rows.length }} · 成功 {{ success }} · 失败 {{ failures.length }}<span v-if="job.expired" class="text-amber-600"> · 文件已过期，需重新下载</span><span v-else-if="cacheCleared" class="text-amber-600"> · 下载文件已清理</span></p>
       <NProgress type="line" :percentage="Math.round(done/job.rows.length*100)" :show-indicator="false" />
-      <div class="my-3 flex flex-wrap gap-2"><NButton :disabled="job.status === 'running' || !success || job.expired" @click="download()">下载成功项汇总包</NButton><NButton :disabled="job.status === 'running' || !failures.length || submitting" @click="start(true)">仅重试失败项</NButton><NButton :disabled="!failures.length" @click="copyFailures">复制失败单号</NButton><NButton v-if="job.expired" @click="rows = job.rows.map(r => ({shipmentNo:r.shipmentNo,url:r.url})); dirty = true">填回列表重新下载</NButton></div>
-      <div class="max-h-96 overflow-auto"><table class="link-table"><colgroup><col style="width:190px"><col style="width:100px"><col><col style="width:90px"></colgroup><thead><tr><th>运单号</th><th>状态</th><th>说明</th><th>文件</th></tr></thead><tbody><tr v-for="(row,index) in job.rows" :key="row.shipmentNo"><td class="whitespace-nowrap font-mono">{{ row.shipmentNo }}</td><td :class="row.status === 'success' ? 'text-green-600' : row.status === 'failed' ? 'text-amber-600' : ''">{{ row.status === 'success' ? '成功' : row.status === 'failed' ? '失败' : '等待 / 下载中' }}</td><td><NPopover trigger="hover"><template #trigger><div class="truncate">{{ row.message }}</div></template><div class="max-w-sm break-words">{{ row.message }}</div></NPopover></td><td><NButton size="tiny" :disabled="row.status !== 'success' || job.expired" @click="download(index)">下载</NButton></td></tr></tbody></table></div>
+      <div class="my-3 flex flex-wrap gap-2"><NButton :disabled="job.status === 'running' || !success || job.expired || job.bundleAvailable === false" @click="download()">下载成功项汇总包</NButton><NButton :disabled="job.status === 'running' || !failures.length || submitting" @click="start(true)">仅重试失败项</NButton><NButton :disabled="!failures.length" @click="copyFailures">复制失败单号</NButton><NButton v-if="job.expired || cacheCleared" @click="rows = job.rows.map(r => ({shipmentNo:r.shipmentNo,url:r.url})); dirty = true">填回列表重新下载</NButton></div>
+      <div class="max-h-96 overflow-auto"><table class="link-table"><colgroup><col style="width:190px"><col style="width:100px"><col><col style="width:90px"></colgroup><thead><tr><th>运单号</th><th>状态</th><th>说明</th><th>文件</th></tr></thead><tbody><tr v-for="(row,index) in job.rows" :key="row.shipmentNo"><td class="whitespace-nowrap font-mono">{{ row.shipmentNo }}</td><td :class="row.status === 'success' ? 'text-green-600' : row.status === 'failed' ? 'text-amber-600' : ''">{{ row.status === 'success' ? '成功' : row.status === 'failed' ? '失败' : '等待 / 下载中' }}</td><td><NPopover trigger="hover"><template #trigger><div class="truncate">{{ row.message }}</div></template><div class="max-w-sm break-words">{{ row.message }}</div></NPopover></td><td><NButton size="tiny" :disabled="row.status !== 'success' || job.expired || row.fileAvailable === false" @click="download(index)">下载</NButton></td></tr></tbody></table></div>
     </section>
     <section class="panel shrink-0 p-3"><h2 class="font-semibold mb-2">最近任务</h2><p v-if="!history.length" class="text-sm text-[var(--color-muted)]">暂无下载记录</p><button v-for="item in history" :key="item.id" class="block w-full border-b border-[var(--color-border)] p-2 text-left text-sm" @click="openJob(item.id)">{{ new Date(item.created*1000).toLocaleString() }} · {{ item.rows.length }} 票 · {{ item.status === 'running' ? '运行中' : item.status === 'failed' ? '有异常' : '已完成' }}{{ item.expired ? ' · 文件已过期' : '' }}</button></section>
   </div>

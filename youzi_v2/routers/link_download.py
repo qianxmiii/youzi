@@ -14,16 +14,24 @@ class DownloadIn(BaseModel):
 def rules():
     return {'items':service.RULES}
 
+@router.get('/api/v1/tools/link-download/cache')
+def cache_summary():
+    return service.download_cache(_database, ROOT)
+
+@router.delete('/api/v1/tools/link-download/cache')
+def clear_cache():
+    return service.download_cache(_database, ROOT, clear=True)
+
 @router.post('/api/v1/tools/link-download/jobs')
 def create(body: DownloadIn):
     try: return service.create_job(_database,ROOT,[r.model_dump() for r in body.rows])
     except ValueError as exc: raise HTTPException(400,str(exc)) from None
 @router.get('/api/v1/tools/link-download/jobs')
 def history():
-    return {'items':service.list_jobs(_database)}
+    return {'items':service.list_jobs(_database, ROOT)}
 @router.get('/api/v1/tools/link-download/jobs/{job_id}')
 def get(job_id: str):
-    try: return service.get_job(_database,job_id)
+    try: return service.get_job(_database,job_id, ROOT)
     except KeyError: raise HTTPException(404,'任务不存在') from None
 @router.post('/api/v1/tools/link-download/jobs/{job_id}/retry')
 def retry(job_id: str):

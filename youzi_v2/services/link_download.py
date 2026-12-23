@@ -21,6 +21,7 @@ MAX_FILE = 50 * 1024 * 1024
 MAX_TOTAL = 500 * 1024 * 1024
 _active: set[str] = set()
 _lock = threading.Lock()
+_cache_lock = threading.Lock()
 # 每个规则独立匹配与转换，新增站点无需修改任务流程。
 RULES = [{'id':'pickup-photo','name':'提货照片','host':'pickupphoto.nextsls.com','port':30233,'paths':('/photo/image','/photo/image/pack')}]
 
@@ -68,7 +69,7 @@ def _save(db, job):
     running = job['status']=='running'
     save_task(db, {'id':job['id'],'title':'链接批量下载 · 提货照片','started':int(job['created']*1000),'state':'running' if running else 'failed' if failed or job['status']=='failed' else 'done','progress':round(done/len(job['rows'])*100),'message':f"已处理 {done}/{len(job['rows'])} · 成功 {success} · 失败 {failed}" + (' · 后端中断，请核对并重试' if job.get('interrupted') else ''),'details':'\n'.join(f"{r['shipmentNo']}：{r['message']}" for r in job['rows']),'rows':[{'shipmentNo':r['shipmentNo'],'message':r['message']} for r in job['rows']],'source':'链接批量下载','sourcePath':'/tools/link-download','managedBy':'server','href':f"/tools/link-download?job={job['id']}", **({'finished':int(job['finished']*1000)} if job.get('finished') else {})})
 
-def get_job(db, job_id):
+def get_job(db, job_id, root=None):
     with db.lock:
         row = db.conn.execute('SELECT payload FROM link_download_jobs WHERE id=?',(job_id,)).fetchone()
     if not row:
@@ -83,12 +84,18 @@ def get_job(db, job_id):
                 item.update(status='failed',message='后端服务中断，请重试')
         _save(db,job)
     job['expired'] = time.time()-job['created'] > RETENTION_SEC
+    if root is not None and job['status'] != 'running' and not job['expired']:
+        folder = root / job_id
+        job['bundleAvailable'] = (folder / 'bundle.zip').is_file()
+        for item in job['rows']:
+            if item['status'] == 'success':
+                item['fileAvailable'] = (folder / item['filename']).is_file()
     return job
 
-def list_jobs(db):
+def list_jobs(db, root=None):
     with db.lock:
         ids = [r[0] for r in db.conn.execute('SELECT id FROM link_download_jobs ORDER BY created DESC LIMIT 50')]
-    return [get_job(db,i) for i in ids]
+    return [get_job(db,i,root) for i in ids]
 
 def _fetch(item, folder, budget, budget_lock):
     target = folder / (item['shipmentNo']+'.zip')
@@ -156,26 +163,65 @@ def _run(db, root, job):
     finally:
         with _lock: _active.discard(job['id'])
 
-def purge_expired_files(db, root):
-    """只清理本工具目录下、数据库登记且超过保留期的 UUID 子目录。"""
+def _cache_folders(db, root, *, expired_only):
+    """只选择本工具目录下已登记且没有运行任务的 UUID 子目录。"""
     base = root.resolve()
     with db.lock:
-        expired = db.conn.execute('SELECT id FROM link_download_jobs WHERE created < ?', (time.time()-RETENTION_SEC,)).fetchall()
-    for (job_id,) in expired:
+        if expired_only:
+            jobs = db.conn.execute('SELECT id FROM link_download_jobs WHERE created < ?', (time.time()-RETENTION_SEC,)).fetchall()
+        else:
+            jobs = db.conn.execute('SELECT id FROM link_download_jobs').fetchall()
+    for (job_id,) in jobs:
         try:
             if str(uuid.UUID(job_id)) != job_id:
                 continue
             target = root / job_id
-            if target.is_symlink() or target.resolve().parent != base:
+            if target.is_symlink() or target.resolve() != base / job_id:
                 continue
             with _lock:
                 if job_id in _active:
                     continue
             if target.is_dir():
-                shutil.rmtree(target)
+                yield target
         except (ValueError,OSError):
-            # 文件正被下载或无权限时保留，下次创建任务再尝试。
             continue
+
+
+def purge_expired_files(db, root):
+    with _cache_lock:
+        for target in _cache_folders(db, root, expired_only=True):
+            try:
+                shutil.rmtree(target)
+            except OSError:
+                continue
+
+
+def download_cache(db, root, *, clear=False):
+    result = {'files': 0, 'bytes': 0, 'skipped': 0}
+    with _cache_lock:
+        for folder in _cache_folders(db, root, expired_only=False):
+            try:
+                entries = list(folder.iterdir())
+            except OSError:
+                result['skipped'] += 1
+                continue
+            for path in entries:
+                if not path.name.endswith(('.zip', '.zip.part')):
+                    continue
+                try:
+                    if path.is_symlink() or not path.is_file():
+                        continue
+                    size = path.stat().st_size
+                    if clear:
+                        path.unlink()
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    result['skipped'] += 1
+                    continue
+                result['files'] += 1
+                result['bytes'] += size
+    return result
 
 
 def create_job(db, root: Path, rows):

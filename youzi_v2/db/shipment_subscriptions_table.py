@@ -522,7 +522,7 @@ class ShipmentSubscriptionsRepository:
         return int(row["c"]) if row else 0
 
     def list_unread_notifications(self, *, limit: int = 20) -> list[dict[str, Any]]:
-        limit = max(1, min(limit, 100))
+        limit = max(1, min(limit, 200))
         with self._database.lock:
             superseded = self._mark_superseded_notifications_read_locked()
             delivered = self._mark_delivered_eta_reminders_read_locked()
@@ -555,6 +555,19 @@ class ShipmentSubscriptionsRepository:
             )
             self._conn.commit()
             return cur.rowcount > 0
+
+    def mark_notifications_read(self, ids: list[str]) -> int:
+        if not ids:
+            return 0
+        placeholders = ",".join("?" for _ in ids)
+        with self._database.lock:
+            cur = self._conn.execute(
+                f"UPDATE {NOTIFICATIONS_TABLE} SET read_at = ? "
+                f"WHERE id IN ({placeholders}) AND TRIM(COALESCE(read_at, '')) = ''",
+                (now_str(), *ids),
+            )
+            self._conn.commit()
+            return cur.rowcount
 
     def mark_all_notifications_read(self) -> int:
         now = now_str()

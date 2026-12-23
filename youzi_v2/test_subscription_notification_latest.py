@@ -42,6 +42,18 @@ class LatestNotificationTests(unittest.TestCase):
         self.add('example-a', 'internal')
         self.assertEqual(self.repo.count_unread_notifications(), 2)
 
+    def test_open_batch_preserves_unopened_and_new_notifications(self):
+        for i in range(202):
+            self.add(f"example-{i}", "carrier")
+        batch = self.repo.list_unread_notifications(limit=200)
+        self.assertEqual(len(batch), 200)
+        self.add("example-201", "internal")
+        ids = [item["id"] for item in batch[:-1]]
+        self.assertEqual(self.repo.mark_notifications_read(ids), 199)
+        self.assertEqual(self.repo.mark_notifications_read(ids), 0)
+        self.assertEqual({item["shipmentNo"] for item in self.repo.list_unread_notifications()},
+                         {"example-0", "example-1", "example-2", "example-201"})
+
     def test_latest_read_does_not_reveal_older_unread(self):
         self.add('example-a', 'internal')
         latest = self.add('example-a', 'carrier')

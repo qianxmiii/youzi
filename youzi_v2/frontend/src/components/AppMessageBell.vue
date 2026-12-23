@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { displayCarrier } from '@/composables/useCarrierPrivacy'
 import { NButton, NPopover, NSpin, useMessage } from 'naive-ui'
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   getShipmentTrackingNotifications,
@@ -12,9 +12,12 @@ import {
 import BellIcon from '@/components/common/BellIcon.vue'
 import { hasDeliveredKeyword, splitDeliveredHighlight } from '@/utils/highlightDelivered'
 
+import { notificationRevision, prepareNotificationBatch } from '@/composables/useNotificationBatch'
+
 const router = useRouter()
 const message = useMessage()
 
+const openingAll = ref(false)
 const loading = ref(false)
 const items = ref<ShipmentTrackingNotification[]>([])
 const unreadCount = ref(0)
@@ -51,6 +54,33 @@ async function load() {
     /* 顶栏静默失败 */
   } finally {
     if (version === loadVersion) loading.value = false
+  }
+}
+
+watch(notificationRevision, () => void load())
+
+async function openAll() {
+  if (openingAll.value || loading.value || opening.size) return
+  openingAll.value = true
+  try {
+    const res = await getShipmentTrackingNotifications(200)
+    items.value = res.items.slice(0, 20)
+    unreadCount.value = res.unreadCount
+    const batch = res.items.filter(n => n.shipmentNo.trim())
+    if (!batch.length) {
+      message.info('暂无可打开的运单')
+      return
+    }
+    const shipmentNo = [...new Set(batch.map(n => n.shipmentNo.trim()))].join(',')
+    const notifyBatch = prepareNotificationBatch(batch)
+    const failure = await router.push({ path: '/shipments', query: { shipmentNo, notifyBatch } })
+    if (failure) return
+    popoverShow.value = false
+    if (res.unreadCount > batch.length) message.info('剩余提醒保留在铃铛中')
+  } catch (e) {
+    message.error(e instanceof Error ? e.message : '打开通知失败')
+  } finally {
+    openingAll.value = false
   }
 }
 
@@ -103,13 +133,13 @@ async function goShipment(n: ShipmentTrackingNotification) {
 }
 
 function onPopoverShowChange(show: boolean) {
-  if (show) void load()
+  if (show && !openingAll.value) void load()
 }
 
 onMounted(() => {
   void load()
   pollTimer = setInterval(() => {
-    if (!popoverShow.value) void load()
+    if (!popoverShow.value && !openingAll.value) void load()
   }, 60_000)
 })
 
@@ -144,11 +174,15 @@ onUnmounted(() => {
     <div class="header-notify-popover">
       <div class="header-notify-popover__head">
         <span class="header-notify-popover__title">消息通知</span>
+        <NButton v-if="hasUnread" size="tiny" type="primary" secondary
+          :loading="openingAll" :disabled="loading" @click="openAll">
+          {{ unreadCount > 200 ? '打开前 200 条' : '全部打开' }}
+        </NButton>
         <NButton
           v-if="hasUnread"
           size="tiny"
           quaternary
-          :disabled="loading"
+          :disabled="loading || openingAll"
           @click="dismissAll"
         >
           全部已读
@@ -168,7 +202,7 @@ onUnmounted(() => {
               hasDeliveredKeyword(n.latestDesc) ? 'header-notify-popover__item--delivered' : ''
             "
           >
-            <button type="button" class="header-notify-popover__body" @click="goShipment(n)">
+            <button type="button" class="header-notify-popover__body" :disabled="openingAll" @click="goShipment(n)">
               <p class="header-notify-popover__shipment">
                 <span class="header-notify-popover__shipment-no">{{ n.shipmentNo }}</span>
                 <span v-if="n.customer" class="text-[var(--color-muted)]">{{ n.customer }}</span>
@@ -186,7 +220,7 @@ onUnmounted(() => {
                 {{ formatTime(n.latestTime) }} · {{ formatTime(n.createdAt) }}
               </p>
             </button>
-            <NButton size="tiny" quaternary @click="dismiss(n)">知道了</NButton>
+            <NButton size="tiny" quaternary :disabled="openingAll" @click="dismiss(n)">知道了</NButton>
           </li>
         </ul>
       </NSpin>
@@ -250,6 +284,7 @@ onUnmounted(() => {
 }
 
 .header-notify-popover__title {
+  margin-right: auto;
   font-size: 0.875rem;
   font-weight: 600;
   color: var(--color-fg-emphasis);

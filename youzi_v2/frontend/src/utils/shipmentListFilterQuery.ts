@@ -42,7 +42,7 @@ export interface ShipmentFilterQueryInput {
   filterAddressKeyword: string | null
   filterVesselVoyage: string | null
   filterVipOnly: boolean
-  filterFclOnly: boolean
+  filterFclOnly: boolean | undefined
   filterNoInternalTracking: boolean
   filterNoCarrierTracking: boolean
   filterCarrierAheadOfInternal: boolean

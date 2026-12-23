@@ -191,7 +191,8 @@ curl -O -J "http://127.0.0.1:3001/api/v1/tools/image-link-zip/jobs/{jobId}/downl
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| GET | `/api/v1/shipment-subscriptions/notifications` | 未读轨迹订阅通知（`items` + `unreadCount`） |
+| GET | `/api/v1/shipment-subscriptions/notifications` | 未读轨迹订阅通知（`items` + `unreadCount`），limit 默认 20，最多 200 |
+| POST | `/api/v1/shipment-subscriptions/notifications/read-batch` | 请求体 ids 为 1–200 个通知 ID，仅将对应未读通知标为已读，返回 count |
 | POST | `/api/v1/shipment-subscriptions/notifications/read-all` | 全部标为已读 |
 | POST | `/api/v1/maritime-alerts/shipment-arrivals/{id}/read` | 单条海运到港通知已读 |
 

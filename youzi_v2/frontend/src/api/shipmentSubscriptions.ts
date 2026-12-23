@@ -35,6 +35,12 @@ export async function markShipmentTrackingNotificationRead(notificationId: strin
   )
 }
 
+export function markShipmentNotificationsRead(ids: string[]) {
+  return api<{ count: number }>('/api/v1/shipment-subscriptions/notifications/read-batch', {
+    method: 'POST', body: { ids },
+  })
+}
+
 export async function markAllShipmentTrackingNotificationsRead(): Promise<{ count: number }> {
   return api<{ count: number }>('/api/v1/shipment-subscriptions/notifications/read-all', {
     method: 'POST',

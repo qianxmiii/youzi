@@ -33,6 +33,7 @@ import ShipmentRemarkModal from '@/components/shipments/ShipmentRemarkModal.vue'
 import ShipmentRouteAddModal from '@/components/shipments/ShipmentRouteAddModal.vue'
 import TrackingRouteModal from '@/components/shipments/TrackingRouteModal.vue'
 import ShipmentBatchRoutesModal from '@/components/shipments/ShipmentBatchRoutesModal.vue'
+import { acknowledgeNotificationBatch } from '@/composables/useNotificationBatch'
 import { claimRouteJump } from '@/utils/routeJump'
 import { formatGroupNoDisplay } from '@/utils/shipmentGroup'
 import { useRouter } from 'vue-router'
@@ -1030,6 +1031,10 @@ function groupLabel(id: string | null | undefined): string {
   return opt?.label || id
 }
 
+const notificationKey = readRouteQueryString('notifyBatch')
+const notificationSearch = computed(() => Boolean(notificationKey && searchShipmentNo.value &&
+  searchShipmentNo.value === readRouteShipmentNo()))
+
 const filterQueryInput = computed((): ShipmentFilterQueryInput => ({
   searchKeyword: searchKeyword.value,
   searchShipmentNo: searchShipmentNo.value,
@@ -1055,7 +1060,7 @@ const filterQueryInput = computed((): ShipmentFilterQueryInput => ({
   filterAddressKeyword: filterAddressKeyword.value,
   filterVesselVoyage: filterVesselVoyage.value,
   filterVipOnly: filterVipOnly.value,
-  filterFclOnly: filterFclOnly.value,
+  filterFclOnly: notificationSearch.value && !filterFclOnly.value ? undefined : filterFclOnly.value,
   filterNoInternalTracking: filterNoInternalTracking.value,
   filterNoCarrierTracking: filterNoCarrierTracking.value,
   filterCarrierAheadOfInternal: filterCarrierAheadOfInternal.value,
@@ -1086,7 +1091,7 @@ const filterQueryInput = computed((): ShipmentFilterQueryInput => ({
   deliveryRisk: deliveryRisk.value,
   advancedTimes: advancedTimes.value,
   shipmentNoSearchActive: batchShipmentSearchActive.value,
-  workspace: shipmentWorkspace.value,
+  workspace: notificationSearch.value ? undefined : shipmentWorkspace.value,
 }))
 
 const schemeState = reactive({
@@ -1275,6 +1280,13 @@ async function loadList() {
     items.value = res.items
     total.value = res.total
     syncSelectionWithItems()
+    if (notificationSearch.value && notificationKey && route.fullPath === shipmentPageFullPath) {
+      void acknowledgeNotificationBatch(notificationKey, new Set(res.items.map(row => row.id)))
+        .then(result => {
+          if (result?.skipped) message.warning(result.skipped + ' 条提醒未找到对应运单，已保留未读')
+        })
+        .catch(() => message.warning('运单已打开，提醒未能标记已读'))
+    }
   } catch (e) {
     if (seq !== listRequestSeq) return
     message.error(e instanceof Error ? e.message : '加载失败')

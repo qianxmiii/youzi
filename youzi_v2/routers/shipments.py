@@ -250,11 +250,16 @@ def unsubscribe_shipment(item_id: str):
 @router.get("/api/v1/shipment-subscriptions/notifications")
 def list_shipment_subscription_notifications(limit: int = 20):
     """未读运单轨迹订阅通知（顶栏铃铛）。"""
-    lim = max(1, min(limit, 50))
+    lim = max(1, min(limit, 200))
     return {
         "items": shipment_subscriptions_repo.list_unread_notifications(limit=lim),
         "unreadCount": shipment_subscriptions_repo.count_unread_notifications(),
     }
+
+@router.post("/api/v1/shipment-subscriptions/notifications/read-batch")
+def mark_shipment_subscription_notifications_read(body: ShipmentBatchIdsIn):
+    return {"count": shipment_subscriptions_repo.mark_notifications_read(body.ids)}
+
 
 @router.post("/api/v1/shipment-subscriptions/notifications/read-all")
 def mark_all_shipment_subscription_notifications_read():

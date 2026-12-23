@@ -441,6 +441,15 @@ def evaluate_exception_followup_reminders():
         trigger="manual",
     )
 
+@router.get("/api/v1/shipments/{item_id}/operations")
+def shipment_operations_api(item_id: str):
+    from ..db.task_history import shipment_operations
+    row = shipments_repo.get_by_id(item_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="运单不存在")
+    return {"items": shipment_operations(shipments_repo._database, item_id, row["shipmentNo"])}
+
+
 @router.get("/api/v1/shipments/{item_id}/tracking-milestones")
 def list_shipment_tracking_milestones(item_id: str):
     from ..services.bills_of_lading import get_shipment_milestones
@@ -672,7 +681,7 @@ def preview_shipment_amz_push(item_id: str, destPort: str | None = None):
 def update_shipment(item_id: str, payload: ShipmentUpdateIn):
     try:
         data = payload.to_payload()
-        row = shipments_repo.update_row(item_id, data)
+        row = shipments_repo.update_row(item_id, data, edit_action="编辑运单")
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="运单不存在") from exc
     if "delivered_time" in data and (data.get("delivered_time") or "").strip():
@@ -780,7 +789,7 @@ def batch_update_shipments(body: ShipmentBatchUpdateIn):
             skipped.append({"id": item_id, "shipmentNo": "", "message": "运单不存在"})
             continue
         try:
-            updated_row = shipments_repo.update_row(item_id, payload)
+            updated_row = shipments_repo.update_row(item_id, payload, edit_action="批量修改")
             updated += 1
             if "delivered_time" in payload and (payload.get("delivered_time") or "").strip():
                 from ..services.shipment_sla_scan import maybe_resolve_alerts_after_delivery

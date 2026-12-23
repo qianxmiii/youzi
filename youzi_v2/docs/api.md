@@ -165,6 +165,7 @@ curl -O -J "http://127.0.0.1:3001/api/v1/tools/image-link-zip/jobs/{jobId}/downl
 | GET | `/{item_id}/order-products` | 运单产品：按 `waybillId` 调 `config.dps_getOrderProduct`（查询参数 `commerceWaybillId`）。只返回 `cnName` 中文品名、`enName` 英文品名、`ctns` 箱数。无运单 ID 时 400 |
 | GET | `/{item_id}/tracking-logs` | 内部轨迹，有 DPS 路由 ID 时返回 `dpsNodeId` |
 | GET | `/{item_id}/tracking-milestones` | 查询单票运单的九个时间轴节点，港前和在途运单均可查询 |
+| GET | `/{item_id}/operations` | 单票最近 100 条操作，合并按运单 ID 保存的编辑记录与按运单号关联的批量标识、预约号推送事件，按时间倒序返回。编辑记录仅含动作、时间和变更字段名，随运单删除。任务事件仍随任务历史删除。 |
 | DELETE | `/{item_id}/tracking-logs/{log_id}` | 通过运单及本地轨迹 ID 查找 DPS 路由 ID。调用 `dps_deleteRouteByID` 配置的 DELETE 地址，末尾追加该 ID。DPS 确认后刷新内部轨迹，返回 `refreshed` |
 | GET | `/{item_id}/carrier-tracking-logs` | 承运商轨迹 |
 | POST | `/{item_id}/subscribe` | 订阅轨迹更新 + ETA 到港前每日提醒 |

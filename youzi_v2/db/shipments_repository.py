@@ -1773,6 +1773,8 @@ class ShipmentsRepository:
         self,
         item_id: str,
         data: dict[str, Any],
+        *,
+        edit_action: str | None = None,
     ) -> dict[str, Any]:
         existing = self.get_by_id(item_id)
         if existing is None:
@@ -1792,9 +1794,17 @@ class ShipmentsRepository:
         vals = list(payload.values()) + [now_str(), item_id]
         with self._database.lock:
             try:
+                before = self._conn.execute("SELECT * FROM shipments WHERE id=?", (item_id,)).fetchone() if edit_action else None
                 cur=self._conn.execute(f"UPDATE {TABLE_NAME} SET {', '.join(sets)} WHERE id = ?",vals)
                 if cur.rowcount == 0:raise KeyError(item_id)
                 if marks is not None:replace_locked(self._conn,item_id,marks)
+                if before is not None:
+                    changed = [key for key, value in payload.items() if before[key] != value]
+                    if changed:
+                        self._conn.execute(
+                            "INSERT INTO shipment_edit_events(shipment_id, recorded_at, action, fields) VALUES (?,?,?,?)",
+                            (item_id, vals[-2], edit_action, ",".join(changed)),
+                        )
                 self._conn.commit()
             except Exception:
                 self._conn.rollback();raise
@@ -1924,6 +1934,7 @@ class ShipmentsRepository:
 
     def delete_row(self, item_id: str) -> bool:
         with self._database.lock:
+            self._conn.execute("DELETE FROM shipment_edit_events WHERE shipment_id=?", (item_id,))
             self._conn.execute("DELETE FROM shipment_marks WHERE shipment_id=?",(item_id,))
             cur = self._conn.execute(
                 f"DELETE FROM {TABLE_NAME} WHERE id = ?",

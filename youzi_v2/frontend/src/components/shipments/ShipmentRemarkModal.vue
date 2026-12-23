@@ -6,14 +6,14 @@ import { updateShipmentRemarks, type ShipmentRemarkMode, type ShipmentRemarkResu
 import { trackTask } from '@/composables/useRunningTasks'
 import type { Shipment } from '@/types/shipment'
 
-const props = defineProps<{ show: boolean; shipments: Shipment[]; batch?: boolean }>()
+const props = defineProps<{ show: boolean; shipments: Shipment[]; batch?: boolean; appendOnly?: boolean }>()
 const emit = defineEmits<{ close: []; updated: [] }>()
 const message = useMessage()
 const remark = ref('')
 const busy = ref(false)
 const isSingle = computed(() => !props.batch && props.shipments.length === 1)
 const mode = ref<ShipmentRemarkMode>('append')
-const appending = computed(() => !isSingle.value && mode.value === 'append')
+const appending = computed(() => isSingle.value ? !!props.appendOnly : mode.value === 'append')
 const appendResults = ref<ShipmentRemarkResult[] | null>(null)
 const submissionUncertain = ref(false)
 const resultById = computed(() => new Map(appendResults.value?.map(row => [row.id, row])))
@@ -23,7 +23,7 @@ const missingWaybill = computed(() => props.shipments.filter((row) => !row.waybi
 const originalRemark = computed(() => props.shipments[0]?.remark || '')
 const unchanged = computed(() => isSingle.value && remark.value.trim() === originalRemark.value.trim())
 const canSubmit = computed(() => !busy.value && !submissionUncertain.value && props.shipments.length > 0 &&
-  props.shipments.length <= 200 && (appending.value ? !!remark.value.trim() : !missingWaybill.value.length && !unchanged.value))
+  props.shipments.length <= 200 && (appending.value ? !!remark.value.trim() && (!isSingle.value || !missingWaybill.value.length) : !missingWaybill.value.length && !unchanged.value))
 
 function appendPreview(row: Shipment) {
   const previous = (row.remark || '').replace(/\r\n?/g, '\n')
@@ -47,7 +47,7 @@ watch(
     mode.value = 'append'
     appendResults.value = null
     submissionUncertain.value = false
-    remark.value = isSingle.value ? originalRemark.value : ''
+    remark.value = isSingle.value && !appending.value ? originalRemark.value : ''
   },
 )
 
@@ -63,7 +63,7 @@ async function submit(retry = false) {
   busy.value = true
   try {
     const result = await trackTask(
-      append ? '内部备注 · 批量追加' : isSingle.value ? '内部备注 · 单票覆盖' : '内部备注 · 批量覆盖',
+      isSingle.value ? (append ? '内部备注 · 单票追加' : '内部备注 · 单票覆盖') : (append ? '内部备注 · 批量追加' : '内部备注 · 批量覆盖'),
       taskId => updateShipmentRemarks(ids, remark.value, taskId, append ? 'append' : 'replace'),
     )
     if (append) {
@@ -76,7 +76,10 @@ async function submit(retry = false) {
       for (const row of result.remarkResults) merged.set(row.id, row)
       appendResults.value = [...merged.values()]
       const summary = `成功 ${result.updated} 票，失败 ${result.failed} 票，待核对 ${result.unknown ?? 0} 票`
-      if (result.failed || result.unknown) message.warning(summary)
+      if (isSingle.value && result.updated === 1) {
+        message.success('已追加内部备注')
+        emit('close')
+      } else if (result.failed || result.unknown) message.warning(summary)
       else message.success(summary)
     } else {
       message.success(`已覆盖 ${result.updated} 票内部备注`)
@@ -111,7 +114,7 @@ async function copyRemark(value: string | null | undefined, label = '备注') {
   <NModal
     :show="show"
     preset="card"
-    :title="isSingle ? '修改内部备注' : '批量内部备注'"
+    :title="isSingle ? (appending ? '追加内部备注' : '修改内部备注') : '批量内部备注'"
     :style="{ width: '760px', maxWidth: '95vw' }"
     :closable="!busy"
     :mask-closable="!busy"
@@ -187,7 +190,8 @@ async function copyRemark(value: string | null | undefined, label = '备注') {
       :autosize="{ minRows: 4, maxRows: 10 }"
       :placeholder="appending ? '输入要另起一行追加的内容' : '填写新的内部备注（留空保存将清空原备注）'"
     />
-    <p v-if="appending && !appendResults" class="mt-2 text-xs text-[var(--color-muted)]">预览基于列表中的备注，提交时以 DPS 最新备注为准。</p>
+    <p v-if="isSingle && appending" class="mt-2 text-xs text-[var(--color-muted)]">{{ appendResults?.[0]?.message || '另起一行追加到 DPS 最新备注末尾，保留原有内容。' }}</p>
+    <p v-else-if="appending && !appendResults" class="mt-2 text-xs text-[var(--color-muted)]">预览基于列表中的备注，提交时以 DPS 最新备注为准。</p>
     <p v-else-if="!appending" class="mt-2 text-xs text-amber-600">保存会覆盖原备注，留空保存会清空原备注。</p>
     <NAlert v-if="submissionUncertain" type="warning" class="mt-3">未收到完整提交结果，请先到任务中心或 DPS 核对。</NAlert>
 

@@ -171,6 +171,9 @@ class ShipmentUpdateIn(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     customer: str | None = None
+    ref_shipment_no: str | None = Field(
+        default=None, validation_alias=AliasChoices("refShipmentNo", "ref_shipment_no")
+    )
     customer_no: str | None = Field(
         default=None, validation_alias=AliasChoices("customerNo", "customer_no")
     )

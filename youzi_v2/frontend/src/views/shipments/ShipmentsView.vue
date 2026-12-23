@@ -240,6 +240,7 @@ const markManagerShow = ref(false)
 const remarkModalShow = ref(false)
 const remarkModalRows = ref<Shipment[]>([])
 const remarkModalBatch = ref(false)
+const remarkAppendOnly = ref(false)
 const routeAddShow = ref(false)
 const routeAddRows = ref<Shipment[]>([])
 const batchFillOpen = ref(false)
@@ -260,13 +261,14 @@ async function loadMarkOptions() {
   catch { message.error('标识筛选配置加载失败') }
 }
 async function marksUpdated() { await loadList(); await loadMarkOptions() }
-function openRemarkModal(rows: Shipment[], batch = false) {
+function openRemarkModal(rows: Shipment[], batch = false, appendOnly = false) {
+  remarkAppendOnly.value = appendOnly
   remarkModalRows.value = [...rows]
   remarkModalBatch.value = batch
   remarkModalShow.value = true
 }
 async function remarksUpdated() {
-  await loadList()
+  await refreshAfterDetailAction(remarkModalRows.value)
 }
 watch(markFilter, () => onFiltersChanged())
 const filterSupplierName = ref<string | null>(null)
@@ -600,7 +602,8 @@ async function openTrackingDrawer(row: Shipment, tab: 'internal' | 'carrier' = '
 }
 
 function handleTrackingDrawerShipmentUpdated(row: Shipment) {
-  trackingDrawerShipment.value = row
+  if (trackingDrawerShipment.value?.id === row.id) trackingDrawerShipment.value = row
+  if (editingRow.value?.id === row.id && modalShow.value) editingRow.value = row
   const idx = items.value.findIndex((x) => x.id === row.id)
   if (idx >= 0) items.value[idx] = { ...items.value[idx], ...row }
   void loadFreshnessStats()
@@ -701,7 +704,8 @@ function markTrackingOpened(shipmentId: string) {
 }
 
 function trackingRowClass(row: Shipment) {
-  return row.id === lastOpenedTrackingShipmentId.value ? 'shipment-row--last-tracking' : ''
+  const highlighted = modalShow.value && modalMode.value === 'edit' ? editingRow.value?.id : lastOpenedTrackingShipmentId.value
+  return row.id === highlighted ? 'shipment-row--last-tracking' : ''
 }
 
 function openLastMileTrackUrl(row: Shipment) {
@@ -1574,10 +1578,82 @@ function openCreate() {
   modalShow.value = true
 }
 
+// The drawer pages independently so browsing does not clear checked rows.
+const detailPosition = ref(0)
+const detailCount = ref(0)
+const switchingDetail = ref(false)
+const detailRevision = ref(0)
+let detailPage: Shipment[] = []
+let detailOffset = 0
+let detailQuery: Parameters<typeof listShipments>[0]
+let detailSession = 0
+watch(editingRow, row => {
+  const i = detailPosition.value - 1 - detailOffset
+  if (row && detailPage[i]?.id === row.id) detailPage[i] = row
+})
+watch(modalShow, show => {
+  if (!show) {
+    detailSession++
+    detailPage = []
+    switchingDetail.value = false
+  }
+})
+
 function openEdit(row: Shipment) {
+  detailSession++
+  detailQuery = buildListParams()
+  detailPage = [...items.value]
+  detailOffset = detailQuery.offset ?? 0
+  detailPosition.value = detailOffset + detailPage.findIndex(item => item.id === row.id) + 1
+  detailCount.value = batchShipmentSearchActive.value ? detailPage.length : total.value
   modalMode.value = 'edit'
   editingRow.value = row
   modalShow.value = true
+}
+
+async function moveDetail(step: -1 | 1) {
+  const index = detailPosition.value - 1 + step
+  if (switchingDetail.value || index < 0 || index >= detailCount.value) return
+  const session = detailSession
+  switchingDetail.value = true
+  try {
+    if (index < detailOffset || index >= detailOffset + detailPage.length) {
+      const limit = detailQuery.limit || pageSize.value
+      const offset = Math.floor(index / limit) * limit
+      const res = await listShipments({ ...detailQuery, limit, offset })
+      if (session !== detailSession) return
+      if (!res.items[index - offset]) {
+        message.warning('列表已变化，请关闭详情并刷新列表')
+        return
+      }
+      detailPage = res.items
+      detailOffset = offset
+      detailCount.value = res.total
+    }
+    editingRow.value = detailPage[index - detailOffset]
+    detailPosition.value = index + 1
+  } catch (e) {
+    if (session === detailSession) message.error(apiErrorMessage(e, '切换运单失败'))
+  } finally {
+    if (session === detailSession) switchingDetail.value = false
+  }
+}
+
+async function refreshDetailRow(row: Shipment) {
+  const next = await applySyncedShipmentRow(row)
+  if (!next) message.warning('运单信息读取失败，请刷新列表后核对')
+  if (next && editingRow.value?.id === row.id && modalShow.value) {
+    editingRow.value = next
+    detailRevision.value++
+  }
+}
+
+async function refreshAfterDetailAction(rows: Shipment[]) {
+  const row = editingRow.value
+  if (modalShow.value && row && rows.some(r => r.id === row.id)) {
+    await refreshDetailRow(row)
+  }
+  await loadList()
 }
 
 function openAmazonRefEdit(row: Shipment) {
@@ -1741,6 +1817,9 @@ async function toggleShipmentSubscribe(row: Shipment) {
     if (idx >= 0) {
       items.value[idx] = { ...items.value[idx], subscribed: !row.subscribed }
     }
+    if (editingRow.value?.id === row.id && modalShow.value) {
+      editingRow.value = { ...editingRow.value, subscribed: !row.subscribed }
+    }
     if (trackingDrawerShipment.value?.id === row.id) {
       trackingDrawerShipment.value = {
         ...trackingDrawerShipment.value,
@@ -1754,9 +1833,20 @@ async function toggleShipmentSubscribe(row: Shipment) {
   }
 }
 
+function confirmDeleteShipment(row: Shipment) {
+  dialog.warning({
+    title: '删除运单',
+    content: `确定删除 ${row.shipmentNo}？关联轨迹将一并删除且不可恢复。`,
+    positiveText: '删除',
+    negativeText: '取消',
+    onPositiveClick: () => handleDelete(row),
+  })
+}
+
 async function handleDelete(row: Shipment) {
   try {
     await deleteShipment(row.id)
+    if (editingRow.value?.id === row.id) modalShow.value = false
     message.success('已删除')
     if (items.value.length === 1 && page.value > 1) page.value -= 1
     await loadList()
@@ -2378,6 +2468,11 @@ async function handleSyncSelectedFromDps() {
     message.warning('所选运单无有效运单号')
     return
   }
+  await syncDpsRows(nos)
+}
+
+async function syncDpsRows(nos: string[], detail?: Shipment) {
+  if (syncingDps.value) return
   syncingDps.value = true
   try {
     const res = await syncShipmentsFromDps(nos)
@@ -2390,7 +2485,8 @@ async function handleSyncSelectedFromDps() {
       return
     }
     message.success(formatDpsSyncMessage(res))
-    clearSelection()
+    if (detail) await refreshDetailRow(detail)
+    else clearSelection()
     await loadList()
     await loadFilterOptions()
   } catch (e) {
@@ -3653,7 +3749,7 @@ const columns = computed<DataTableColumns<Shipment>>(() => {
                 onClick: () => openTrackingDrawer(row, 'internal'),
               },
             ),
-            renderActionWithTooltip('edit', '编辑', { onClick: () => openEdit(row) }),
+            renderActionWithTooltip('edit', '运单详情与编辑', { onClick: () => openEdit(row) }),
             renderActionWithTooltip('route-add', '新增路由', { onClick: () => openRouteAdd([row]) }),
             h(NDropdown, {
               trigger: 'click',
@@ -3667,13 +3763,7 @@ const columns = computed<DataTableColumns<Shipment>>(() => {
               onSelect: (key: string | number) => {
                 if (key === 'remark') openRemarkModal([row])
                 if (key === 'sign') confirmSignOrders([row])
-                if (key === 'delete') dialog.warning({
-                  title: '删除运单',
-                  content: `确定删除 ${row.shipmentNo}？关联轨迹将一并删除且不可恢复。`,
-                  positiveText: '删除',
-                  negativeText: '取消',
-                  onPositiveClick: () => handleDelete(row),
-                })
+                if (key === 'delete') confirmDeleteShipment(row)
               },
             }, () => h(NButton, { size: 'tiny', quaternary: true, circle: true, 'aria-label': '更多运单操作' },
               { icon: () => h(Ellipsis, { size: 17 }) })),
@@ -4225,6 +4315,23 @@ useWorkspaceRefresh(() => {
       :show="modalShow"
       :mode="modalMode"
       :initial="editingRow"
+      :position="detailPosition"
+      :count="detailCount"
+      :switching="switchingDetail"
+      :syncing="syncingDps"
+      :subscribing="!!subscriptionTogglingId"
+      :detail-revision="detailRevision"
+      @navigate="moveDetail"
+      @copy-number="copyRowShipmentNo"
+      @subscribe="toggleShipmentSubscribe"
+      @remark="openRemarkModal([$event])"
+      @append-remark="openRemarkModal([$event], false, true)"
+      @route="openRouteAdd([$event])"
+      @sync="syncDpsRows([$event.shipmentNo], $event)"
+      :exception-labels="exceptionLabelByCode"
+      :route-labels="routeStatusLabelByCode"
+      @shipment-updated="handleTrackingDrawerShipmentUpdated"
+      @delete="confirmDeleteShipment"
       @close="modalShow = false"
       @submit="handleFormSubmit"
     />
@@ -4256,13 +4363,13 @@ useWorkspaceRefresh(() => {
 
     <ShipmentBatchAmazonRefsModal :show="batchAmazonRefsShow" @close="batchAmazonRefsShow = false" @updated="loadList(); loadFreshnessStats()" @progress="onBatchAmazonProgress" />
     <ShipmentMarkManagerModal :show="markManagerShow" :ids="checkedRowKeys.map(String)" @close="markManagerShow = false" @updated="marksUpdated" />
-    <ShipmentRemarkModal :show="remarkModalShow" :shipments="remarkModalRows" :batch="remarkModalBatch" @close="remarkModalShow = false" @updated="remarksUpdated" />
+    <ShipmentRemarkModal :show="remarkModalShow" :shipments="remarkModalRows" :batch="remarkModalBatch" :append-only="remarkAppendOnly" @close="remarkModalShow = false" @updated="remarksUpdated" />
     <ShipmentRouteAddModal
       :show="routeAddShow"
       :shipments="routeAddRows"
       :allow-shipment-selection="routeAddAllowSelection"
       @close="routeAddShow = false"
-      @updated="loadList"
+      @updated="refreshAfterDetailAction(routeAddRows)"
     />
     <TrackingRouteModal v-if="batchFillOpen" fill :ids="[]" @close="batchFillOpen = false"
       @updated="loadList(); loadFreshnessStats()" />

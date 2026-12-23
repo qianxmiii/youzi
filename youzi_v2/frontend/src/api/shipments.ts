@@ -274,6 +274,17 @@ export async function getShipmentTrackingLogs(
   })
 }
 
+export interface ShipmentOperation {
+  recordedAt: string
+  action: string
+  result: string
+  fields: string | null
+}
+
+export function getShipmentOperations(id: string) {
+  return api<{items: ShipmentOperation[]}>(`/api/v1/shipments/${encodeURIComponent(id)}/operations`)
+}
+
 export function getShipmentTrackingMilestones(shipmentId: string) {
   return api<BillShipmentMilestones>(`/api/v1/shipments/${encodeURIComponent(shipmentId)}/tracking-milestones`)
 }

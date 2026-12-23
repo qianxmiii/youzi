@@ -8,6 +8,37 @@ def ensure_schema(conn):
     conn.execute("CREATE INDEX IF NOT EXISTS idx_task_history_started ON task_history(started DESC)")
     conn.execute("CREATE TABLE IF NOT EXISTS task_operation_events (id INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL, shipment_no TEXT NOT NULL, recorded_at TEXT NOT NULL, before_json TEXT NOT NULL, after_json TEXT NOT NULL, result_json TEXT NOT NULL)")
     conn.execute("CREATE INDEX IF NOT EXISTS idx_task_events_task ON task_operation_events(task_id, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_task_events_shipment ON task_operation_events(shipment_no, recorded_at DESC)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS shipment_edit_events (
+        id INTEGER PRIMARY KEY, shipment_id TEXT NOT NULL REFERENCES shipments(id) ON DELETE CASCADE,
+        recorded_at TEXT NOT NULL, action TEXT NOT NULL, fields TEXT NOT NULL
+    )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_shipment_edits ON shipment_edit_events(shipment_id, recorded_at DESC)")
+
+
+def shipment_operations(database, shipment_id, shipment_no):
+    """仅展示单票操作摘要，不返回任务载荷、字段值或推送原文。"""
+    with database.lock:
+        rows = database.conn.execute("""
+            SELECT recorded_at, action, fields, NULL, NULL, id FROM shipment_edit_events WHERE shipment_id=?
+            UNION ALL
+            SELECT recorded_at, NULL, NULL, after_json, result_json, id FROM task_operation_events
+            WHERE shipment_no=?
+            ORDER BY 1 DESC, 6 DESC LIMIT 100
+        """, (shipment_id, shipment_no)).fetchall()
+    items = []
+    for time, action, fields, after, result, _ in rows:
+        outcome = "已保存"
+        if after is not None:
+            data = json.loads(after)
+            action = "批量任务"
+            if "markIds" in data:
+                action = {0: "增加标识", 1: "移除标识", 2: "编辑标识"}.get(data.get("type"), "更新标识")
+            elif "referenceId" in data:
+                action = "补录货件号与预约号并推送"
+            outcome = {True: "成功", False: "未成功"}.get(json.loads(result).get("ok"), "结果待确认")
+        items.append(dict(recordedAt=time, action=action, fields=fields, result=outcome))
+    return items
 
 def save_task(database, task):
     with database.lock:

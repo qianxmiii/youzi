@@ -52,6 +52,7 @@ export const navGroups: NavGroup[] = [
       { name: '客户导出', to: '/shipments/customer-export', icon: 'download' },
       { name: '异常跟踪', to: '/shipment-exceptions', icon: 'alert' },
       { name: '催款管理', to: '/shipments/payment-reminders', icon: 'wallet' },
+      { name: '利润管理', to: '/shipments/profit', icon: 'piggy-bank' },
       { name: '运单分组', to: '/shipment-groups', icon: 'layers' },
       { name: '提单管理', to: '/bills-of-lading', icon: 'ship' },
       { name: '船期监控', to: '/vessel-schedules', icon: 'anchor' },

@@ -122,6 +122,7 @@ _UPDATABLE = (
     "charged_weight",
     "actual_weight",
     "volume_cbm",
+    "dps_lnoff",
     "zipcode",
     "product_name",
     "origin_warehouse_code",
@@ -149,6 +150,7 @@ _UPDATABLE = (
     "destination_port_code",
     "expected_delivery_time",
     "warehouse_entry_time",
+    "transit_time",
     "delivered_time",
     "status_code",
     "route_status",
@@ -227,6 +229,7 @@ def _row_to_api(row: sqlite3.Row) -> dict[str, Any]:
             else None
         ),
         "actualWeight": _opt_row_float(row, "actual_weight"),
+        "dpsLnoff": _opt_row_float(row, "dps_lnoff"),
         "volumeCbm": _opt_row_float(row, "volume_cbm"),
         "receivableCny": _opt_row_float(row, "receivable_cny"),
         "payableCny": _opt_row_float(row, "payable_cny"),
@@ -368,6 +371,7 @@ def _normalize_payload(data: dict[str, Any]) -> dict[str, Any]:
         "chargedWeight": "charged_weight",
         "actualWeight": "actual_weight",
         "volumeCbm": "volume_cbm",
+        "dpsLnoff": "dps_lnoff",
         "receivableCny": "receivable_cny",
         "payableCny": "payable_cny",
         "profitCny": "profit_cny",
@@ -1748,6 +1752,11 @@ class ShipmentsRepository:
         payload = _normalize_payload(data)
         marks=self._pop_marks_payload(payload)
         payload.pop("shipment_no", None)
+        if "dps_lnoff" not in payload and any(
+            key in payload and payload[key] != existing.get(api_key)
+            for key, api_key in (("actual_weight", "actualWeight"), ("volume_cbm", "volumeCbm"))
+        ):
+            payload["dps_lnoff"] = None
         if not payload and marks is None:
             return existing
         sets = [f"{col} = ?" for col in payload]

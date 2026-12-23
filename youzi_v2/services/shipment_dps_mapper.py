@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from ..db.shipment_order_status import STATUS_DELIVERED, normalize_dps_order_status
@@ -176,6 +177,24 @@ def dps_row_route_info(params: dict[str, Any]) -> dict[str, Any]:
     return route if isinstance(route, dict) else {}
 
 
+def transit_time(value: Any) -> str | None:
+    text = _opt_str(value)
+    if not text:
+        return None
+    shanghai = timezone(timedelta(hours=8))
+    try:
+        if text.isdigit() and len(text) in (10, 13):
+            stamp = int(text) / (1000 if len(text) == 13 else 1)
+            parsed = datetime.fromtimestamp(stamp, shanghai)
+        else:
+            parsed = datetime.fromisoformat(text.replace("/", "-"))
+            if parsed.tzinfo:
+                parsed = parsed.astimezone(shanghai)
+        return parsed.strftime("%Y-%m-%d %H:%M:%S")
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
 def dps_row_to_shipment(row: dict[str, Any]) -> dict[str, Any] | None:
     """将 DPS rows[] 单项转为 upsert_by_shipment_no 可用的 snake_case 字典。"""
     shipment_no = _opt_str(row.get("odd"))
@@ -207,7 +226,9 @@ def dps_row_to_shipment(row: dict[str, Any]) -> dict[str, Any] | None:
         "ctns": _opt_int(row.get("totalCtns")) or _opt_int(params.get("ctnsTotal")),
         "charged_weight": extract_dps_charged_weight(row, params),
         "actual_weight": _measurement(params.get("roughWeightTotal")),
+        "dps_lnoff": _measurement(params.get("lnoff")),
         "volume_cbm": _measurement(params.get("volumeTotal")),
+        "transit_time": transit_time(row.get("transitTime")) or transit_time(params.get("transitTime")),
         "receivable_cny": extract_dps_money(row, params, "receivable"),
         "payable_cny": extract_dps_money(row, params, "proRecCharge"),
         "profit_cny": extract_dps_money(row, params, "profit"),

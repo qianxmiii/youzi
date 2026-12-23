@@ -236,6 +236,18 @@ curl -X POST "http://127.0.0.1:3001/api/v1/shipments/import" \
   -F "file=@运单数据.xlsx"
 ```
 
+### 拼箱应付明细
+
+- GET `/api/v1/shipment-profit` 支持 expense=payableMismatch，票数见 expenseCounts.payableMismatch。列表每票和 GET `/api/v1/shipment-profit/expenses/{sid}` 返回 cost、detailTotal、payableDifference，分别为运单应付、人民币明细合计和明细减应付的差额。无法核对时差额为 null。
+- GET `/api/v1/shipment-profit/history/{sid}` 按最新写入顺序返回运单财务变动，items 每项含 id、recordedAt 和 changes。各变化字段返回 field、before、after、delta，补录或清空时 delta 为 null。列表 historyCount 为累计变动次数，expense=history 筛选有记录的运单。
+- GET `/api/v1/shipment-profit` 支持 expense=freightRise。每票返回 freightComparison 和 freightAlert。PUT `/api/v1/shipment-profit/threshold` 在 high 之外可提交 freightConfig，包含 enabled、days、minimum、rise（百分数）、breaks（计费重分界点数组），省略时保留原设置。
+- GET / PUT `/api/v1/shipment-profit/warning-rules` 使用独立版本的渠道预警规则，首项为默认规则。规则包含 name、channels、enabled、minRate（百分数）、minPerKg（元/kg）。启用时至少填写一个下限。利润列表和导出支持 scope=lowProfit。
+- GET `/api/v1/shipment-profit/discount-rules` 获取 revision、rules 和渠道选项 channels。PUT 同一路径提交 revision 和完整 rules。首项为默认规则，其余每项含 name、enabled、channels（渠道代码数组）和 tiers（floor 为比重下限，price 为正数优惠单价）。版本冲突返回 409。
+- 利润分析 groups 中的 shipmentIds 为各组对应的运单 ID 列表。利润概览 overview 按日期和关键词汇总，summary 对应筛选结果。scope 支持 confirmed、weighed、hasIncome、hasCost、changed，expense 支持 duplicate。应付明细中的 duplicate 标识疑似重复行。PUT `/api/v1/shipment-profit/review` 标记已核查时逐票带回列表返回的 expenseVersion，版本不符返回 409。
+- GET `/api/v1/shipment-profit` 通过 expense 筛选 all、unchecked、failed、empty、missing、estimate、ok、loss、high、density（比重减待核对）、discountMissing（漏录）或 discountWrong（单价不符），expenseCounts 返回当前日期和关键词下的统计。
+- POST `/api/v1/shipment-profit/expenses` 接收本地运单 ids 数组，每批 1 至 10 票。按运单的 waybill_id 调用 `dps_getExpenseDetails`，GET 查询参数为 `WaybillId`。本地表 shipment_expense_details 仅保存最近一次成功的明细及最近尝试结果。
+- GET `/api/v1/shipment-profit/expenses/{sid}` 返回本地缓存的 items、syncedAt、error。参见[拼箱利润管理](shipment-profit.md)。
+
 ## 船期 vessel-schedules
 
 前缀：`/api/v1/vessel-schedules`
@@ -481,6 +493,8 @@ curl "http://127.0.0.1:3001/api/v1/shipments?groupNo=G260618001&limit=20"
 | 前缀 | 说明 |
 |------|------|
 | `/api/v1/dict/{dict_type}` | 字典项 |
+| `/api/v1/admin/code-tables/expense_type_codes` | GET 只读费用类型，返回 lastSyncTime，code 对应 DPS 费用类型 id（费用明细的 expenseId），支持按 ID、中英文名、备注搜索。 |
+| `/api/v1/admin/code-tables/expense_type_codes/sync` | POST 立即从 dps_getExpenseType 同步全量费用类型，返回 count 和 lastSyncTime。后台启动后首次检查，之后每小时检查，距上次成功满一个月（下月同日，无对应日取月末）才自动同步。未返回的历史类型停用，再次返回时恢复。空列表、格式错误和请求失败保留原数据及成功时间。 |
 | `/api/v1/admin/code-tables/*` | 码表管理 + Excel 导入。渠道和承运商列表（含 `/api/v1/channels`）传 `includeReferences=true` 返回全部状态的引用票数 `shipmentCount` 和单独的待核票数 `ambiguousShipmentCount`，按编码、承运商 ID、历史名称依次匹配。GET `/api/v1/admin/code-tables/{table_name}/references/shipments` 按 code 查询引用明细，ambiguous=true 仅查待核，支持 limit 和 offset 分页。列表可传 activeOnly=true/false 筛选启用/停用，省略返回全部。承运商列表 vendorStatus 为 matched、missing、skipped 或 unknown，仅检查配置匹配。PATCH /api/v1/admin/code-tables/{table_name}/active?code=…&active=true 或 false 仅更新启用状态及更新时间 |
 | `/api/v1/admin/shipment-data-issues` | 汇总未签收在途运单的码表和轨迹配置缺项。传 `kind=channel` 或 `kind=carrier`；附 `issue`、`code` 可分页查看对应运单 |
 

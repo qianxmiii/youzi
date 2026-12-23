@@ -40,7 +40,7 @@ const message = useMessage()
 const route = useRoute()
 const router = useRouter()
 const tables = ref<CodeTableMeta[]>([])
-const tableOrder = ['channel_codes', 'carrier_codes', 'shipment_route_status_codes', 'shipment_status_codes', 'shipment_exception_codes', 'commerce_mark_codes', 'country_codes', 'port_codes','amz_update_port_rules']
+const tableOrder = ['channel_codes', 'carrier_codes', 'shipment_route_status_codes', 'shipment_status_codes', 'shipment_exception_codes', 'commerce_mark_codes', 'expense_type_codes', 'country_codes', 'port_codes','amz_update_port_rules']
 const orderedTables = computed(() => tables.value.filter(t => t.table !== 'address_codes').sort((a,b) => {
   const rank = (name: string) => { const index=tableOrder.indexOf(name); return index<0 ? tableOrder.length : index }
   return rank(a.table)-rank(b.table)
@@ -48,6 +48,27 @@ const orderedTables = computed(() => tables.value.filter(t => t.table !== 'addre
 const activeTable = ref('')
 const loading = ref(false)
 const importing = ref(false)
+const isExpenseTable = computed(() => activeTable.value === 'expense_type_codes')
+const lastSyncTime = ref<string | null>(null)
+const syncingExpenses = ref(false)
+async function syncExpenses() {
+  if (syncingExpenses.value) return
+  syncingExpenses.value = true
+  try {
+    const result = await trackTask('同步费用类型', taskId =>
+      api<{ count: number }>('/api/v1/admin/code-tables/expense_type_codes/sync', {
+        method: 'POST', headers: { 'X-Youzi-Task-Id': taskId }, timeout: 60000, retry: 0,
+      }),
+    )
+    message.success(`已同步 ${result.count} 个费用类型`)
+    if (isExpenseTable.value) await loadRows()
+  } catch (error) {
+    message.error((error as {data?: {detail?: string}})?.data?.detail || '费用类型同步失败，请检查配置和网络')
+  } finally {
+    syncingExpenses.value = false
+  }
+}
+
 const syncingMarks = ref(false)
 async function syncMarks() {
   if (syncingMarks.value) return
@@ -87,6 +108,7 @@ const hasAmzPortRuleFields = computed(() => activeMeta.value?.hasAmzPortRuleFiel
 
 const searchHint = computed(() => {
   if (hasCarrierFields.value) return '搜索编码、名称、承运商 ID'
+  if (isExpenseTable.value) return '搜索费用类型 ID、名称、备注'
   if (hasMarkFields.value) return '搜索标识 ID、名称'
   if (hasRouteStatusFields.value) return '搜索编码、名称、DPS 状态'
   if (hasPortType.value) return '搜索编码、名称、港口类型'
@@ -121,6 +143,7 @@ async function loadRows() {
       page.value = Math.max(1, Math.ceil(res.total / pageSize.value))
       return
     }
+    lastSyncTime.value = res.lastSyncTime ?? null
     items.value = res.items
     total.value = res.total
   } catch (e) {
@@ -238,9 +261,9 @@ function downloadTemplate() {
 const columns = computed<DataTableColumns<CodeTableRow>>(() => {
   const cols: DataTableColumns<CodeTableRow> = [
     {
-      title: hasMarkFields.value ? '标识 ID' : '编码',
+      title: isExpenseTable.value ? '费用类型 ID' : hasMarkFields.value ? '标识 ID' : '编码',
       key: 'code',
-      width: 140,
+      width: isExpenseTable.value ? 190 : 140,
       fixed: 'left',
       render: (row) =>
         copyCell(row.code),
@@ -248,6 +271,13 @@ const columns = computed<DataTableColumns<CodeTableRow>>(() => {
     { title: hasMarkFields.value ? '标识名称' : '中文名', key: 'nameZh', render: row => copyCell(row.nameZh), width: 160, ellipsis: { tooltip: true } },
     ...(!hasMarkFields.value ? [{ title: '英文名', key: 'nameEn', render: (row: CodeTableRow) => copyCell(row.nameEn), width: 160, ellipsis: { tooltip: true } }] : []),
   ]
+  if (isExpenseTable.value) {
+    cols.push(
+      { title: '备注', key: 'note', ellipsis: { tooltip: true }, render: row => row.note || '—' },
+      { title: '状态', key: 'isActive', width: 88, render: row => row.isActive ? '启用' : '停用' },
+    )
+    return cols
+  }
   if (hasPortType.value) {
     cols.push({
       title: '港口类型',
@@ -409,7 +439,15 @@ const columns = computed<DataTableColumns<CodeTableRow>>(() => {
           placeholder="全部状态" size="small" style="width: 7rem" />
         <span class="text-xs tabular-nums text-[var(--color-muted)]">{{ loading ? '加载中…' : `共 ${total} 项` }}</span>
         <CarrierVisibilityToggle v-if="hasCarrierFields" />
-        <div class="ml-auto flex flex-wrap items-center gap-2">
+        <div v-if="isExpenseTable" class="ml-auto flex flex-wrap items-center gap-2">
+          <span class="text-xs tabular-nums text-[var(--color-muted)]">
+            每月自动同步 · {{ lastSyncTime ? '上次成功 ' + lastSyncTime : '暂无同步记录' }}
+          </span>
+          <NButton size="small" type="primary" :loading="syncingExpenses" @click="syncExpenses">
+            同步费用类型
+          </NButton>
+        </div>
+        <div v-else class="ml-auto flex flex-wrap items-center gap-2">
           <NButton size="small" quaternary @click="downloadTemplate">
             <template #icon><Download :size="15" /></template>下载模板
           </NButton>

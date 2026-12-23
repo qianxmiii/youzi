@@ -28,6 +28,7 @@ CREATE TABLE {TABLE_NAME} (
     charged_weight REAL,
     actual_weight REAL,
     volume_cbm REAL,
+    dps_lnoff REAL,
     zipcode TEXT,
     product_name TEXT,
     origin_warehouse_code TEXT,
@@ -116,7 +117,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
             conn.execute(f"ALTER TABLE {TABLE_NAME} RENAME COLUMN piece_count TO ctns")
         else:
             conn.execute(f"ALTER TABLE {TABLE_NAME} ADD COLUMN ctns INTEGER")
-    for column in ("actual_weight", "volume_cbm"):
+    for column in ("actual_weight", "volume_cbm", "dps_lnoff"):
         if column not in cols:
             conn.execute(f"ALTER TABLE {TABLE_NAME} ADD COLUMN {column} REAL")
     if "charged_weight" not in cols:
@@ -237,6 +238,68 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute(f"ALTER TABLE {TABLE_NAME} ADD COLUMN profit_cny REAL")
     if "profit_rate" not in cols:
         conn.execute(f"ALTER TABLE {TABLE_NAME} ADD COLUMN profit_rate REAL")
+    if "transit_time" not in cols:
+        conn.execute(f"ALTER TABLE {TABLE_NAME} ADD COLUMN transit_time TEXT")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_shipments_transit_time ON shipments(transit_time)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS shipment_profit_reviews (
+        shipment_id TEXT PRIMARY KEY REFERENCES shipments(id) ON DELETE CASCADE,
+        note TEXT NOT NULL DEFAULT '',
+        changed INTEGER NOT NULL DEFAULT 0,
+        reviewed_at TEXT
+    )""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS shipment_expense_details (
+        waybill_id TEXT PRIMARY KEY,
+        items TEXT NOT NULL DEFAULT '[]',
+        freight TEXT, other TEXT, state TEXT NOT NULL DEFAULT 'unchecked',
+        synced_at TEXT, attempted_at TEXT NOT NULL, error TEXT
+    )""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS shipment_expense_changes (
+        id INTEGER PRIMARY KEY,
+        waybill_id TEXT NOT NULL REFERENCES shipment_expense_details(waybill_id) ON DELETE CASCADE,
+        recorded_at TEXT NOT NULL,
+        before_item TEXT, after_item TEXT
+    )""")
+    conn.execute("""CREATE INDEX IF NOT EXISTS idx_expense_changes_waybill
+                    ON shipment_expense_changes(waybill_id, id DESC)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS shipment_profit_history (
+        id INTEGER PRIMARY KEY,
+        shipment_id TEXT NOT NULL REFERENCES shipments(id) ON DELETE CASCADE,
+        recorded_at TEXT NOT NULL,
+        old_income REAL, new_income REAL, old_cost REAL, new_cost REAL,
+        old_profit REAL, new_profit REAL, old_rate REAL, new_rate REAL
+    )""")
+    conn.execute("""CREATE INDEX IF NOT EXISTS idx_profit_history_shipment
+                    ON shipment_profit_history(shipment_id, id DESC)""")
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS record_profit_change
+        AFTER UPDATE OF receivable_cny, payable_cny, profit_cny, profit_rate ON shipments
+        WHEN OLD.receivable_cny IS NOT NEW.receivable_cny OR OLD.payable_cny IS NOT NEW.payable_cny
+          OR OLD.profit_cny IS NOT NEW.profit_cny OR OLD.profit_rate IS NOT NEW.profit_rate
+        BEGIN
+            INSERT INTO shipment_profit_history (
+                shipment_id, recorded_at, old_income, new_income, old_cost, new_cost,
+                old_profit, new_profit, old_rate, new_rate
+            ) VALUES (
+                NEW.id, datetime('now','localtime'), OLD.receivable_cny, NEW.receivable_cny,
+                OLD.payable_cny, NEW.payable_cny, OLD.profit_cny, NEW.profit_cny,
+                OLD.profit_rate, NEW.profit_rate
+            );
+        END""")
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS remove_shipment_profit_history
+        AFTER DELETE ON shipments BEGIN
+            DELETE FROM shipment_profit_history WHERE shipment_id = OLD.id;
+        END""")
+    review_cols = {r[1] for r in conn.execute("PRAGMA table_info(shipment_profit_reviews)")}
+    if "changed" not in review_cols:
+        conn.execute("ALTER TABLE shipment_profit_reviews ADD COLUMN changed INTEGER NOT NULL DEFAULT 0")
+        conn.execute("DROP TRIGGER IF EXISTS reset_profit_review")
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS reset_profit_review
+        AFTER UPDATE OF receivable_cny, payable_cny, profit_cny, profit_rate ON shipments
+        WHEN OLD.receivable_cny IS NOT NEW.receivable_cny OR OLD.payable_cny IS NOT NEW.payable_cny
+          OR OLD.profit_cny IS NOT NEW.profit_cny OR OLD.profit_rate IS NOT NEW.profit_rate
+        BEGIN
+            UPDATE shipment_profit_reviews SET reviewed_at = NULL, changed = 1
+            WHERE shipment_id = NEW.id AND reviewed_at IS NOT NULL;
+        END""")
     conn.execute(
         f"CREATE INDEX IF NOT EXISTS idx_{TABLE_NAME}_exception_code "
         f"ON {TABLE_NAME}(exception_code)"

@@ -40,6 +40,7 @@ export interface CodeTableRow {
 }
 
 export interface CodeTableListResponse {
+  lastSyncTime?: string | null
   table: string
   label: string
   items: CodeTableRow[]

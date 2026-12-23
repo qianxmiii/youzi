@@ -18,6 +18,7 @@ _CODE_TABLE_DEFS: list[tuple[str, str]] = [
         "channel_codes",
         "country TEXT NOT NULL DEFAULT '',\n    category TEXT NOT NULL DEFAULT '',\n    note TEXT NOT NULL DEFAULT '',\n    dps_channel_name TEXT NOT NULL DEFAULT '',",
     ),
+    ("expense_type_codes", "note TEXT NOT NULL DEFAULT '',"),
     ("commerce_mark_codes", "color TEXT NOT NULL DEFAULT '#7c3aed',"),
     ("country_codes", ""),
     ("address_codes", ""),

@@ -286,6 +286,25 @@ def start_tracking_sync_scheduler(
     # 订阅 ETA 提醒始终启用；其它任务按各自开关
     initial_sec = max(0.0, settings.initial_delay_sec)
 
+    def expense_worker() -> None:
+        from .expense_types import sync_expense_types
+
+        if stop.wait(initial_sec):
+            return
+        while not stop.is_set():
+            try:
+                sync_expense_types(database, config_path)
+            except Exception as exc:
+                print(f"[定时同步] 费用类型同步失败（{type(exc).__name__}），一小时后重试")
+            if stop.wait(3600):
+                break
+
+    from .payable_details import daily_worker
+
+    threading.Thread(target=daily_worker, args=(database, config_path, stop),
+                     name="youzi-payable-details", daemon=True).start()
+    threading.Thread(target=expense_worker, name="youzi-expense-types", daemon=True).start()
+
     def worker() -> None:
         if stop.wait(initial_sec):
             return

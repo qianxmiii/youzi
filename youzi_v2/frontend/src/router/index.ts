@@ -95,6 +95,12 @@ const router = createRouter({
           meta: { title: '催款管理' },
         },
         {
+          path: 'shipments/profit',
+          name: 'shipment-profit',
+          component: () => import('@/views/shipments/ShipmentProfitView.vue'),
+          meta: { title: '利润管理' },
+        },
+        {
           path: 'shipment-groups',
           name: 'shipment-groups',
           component: () => import('@/views/shipment-groups/ShipmentGroupsView.vue'),

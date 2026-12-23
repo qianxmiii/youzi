@@ -25,6 +25,7 @@
 | [design/shipment-groups-design.md](./design/shipment-groups-design.md) | 运单分组与组提醒设计 |
 | [design/quote-followup-management-design.md](./design/quote-followup-management-design.md) | 报价跟进管理设计 |
 | [design/payment-reminder-list-design.md](./design/payment-reminder-list-design.md) | 催款列表设计 |
+| [shipment-profit.md](./shipment-profit.md) | 拼箱利润核查、财务更新和利润分析 |
 | [design/customer-address-book-design.md](./design/customer-address-book-design.md) | 客户地址簿（与派送、仓库地址簿分开，数据只在本地库） |
 | [design/logistics-workbench-home-redesign.md](./design/logistics-workbench-home-redesign.md) | 物流工作台首页改版（阶段一～三已落地） |
 | [design/tools/tools-center-design.md](./design/tools/tools-center-design.md) | 工具中心主设计 |

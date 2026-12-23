@@ -67,9 +67,21 @@
       "onInsert": true,
       "onUpdate": true
     },
+    "dps_lnoff": {
+      "label": "比重",
+      "dpsSource": "params.lnoff（kg/m³）",
+      "onInsert": true,
+      "onUpdate": true
+    },
     "charged_weight": {
       "label": "计费重",
       "dpsSource": "chargedWeight / chargeWeight 等（行或 params）；无值则不写入",
+      "onInsert": true,
+      "onUpdate": true
+    },
+    "transit_time": {
+      "label": "转运时间",
+      "dpsSource": "transitTime",
       "onInsert": true,
       "onUpdate": true
     },

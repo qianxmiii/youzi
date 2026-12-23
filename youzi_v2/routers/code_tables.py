@@ -1,6 +1,8 @@
 from fastapi import APIRouter
 
 from ..context import *
+from ..db.app_settings_table import get_setting
+from ..services.expense_types import LAST_SYNC, sync_expense_types
 
 from ..db.tracking_freshness import FCL_CARRIER_NAME_ZH
 from ..services.carrier_vendors import build_vendor_maps, load_vendors_config, resolve_vendor_for_row
@@ -54,6 +56,14 @@ def list_code_table_types():
 
     return {"tables": _list_table_meta()}
 
+@router.post("/api/v1/admin/code-tables/expense_type_codes/sync")
+def sync_expense_type_codes():
+    try:
+        return sync_expense_types(code_tables_repo._database, LOGISTICS_CONFIG_PATH, force=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/api/v1/admin/code-tables/{table_name}")
 def list_code_table_rows(
     table_name: str,
@@ -67,6 +77,10 @@ def list_code_table_rows(
         result = code_tables_repo.list_rows(
             table_name, include_references=include_references, search=search, active_only=active_only, limit=limit, offset=offset
         )
+        if table_name == "expense_type_codes":
+            db = code_tables_repo._database
+            with db.lock:
+                result["lastSyncTime"] = get_setting(db.conn, LAST_SYNC)
         if table_name == "carrier_codes":
             _add_vendor_status(result["items"])
         return result
@@ -133,6 +147,8 @@ def delete_code_table_row(table_name: str, code: str):
 
 @router.post("/api/v1/admin/code-tables/{table_name}/import")
 async def import_code_table_excel(table_name: str, file: UploadFile = File(...)):
+    if table_name.strip() == "expense_type_codes":
+        raise HTTPException(status_code=400, detail="费用类型由 DPS 同步，请在 DPS 维护")
     filename = (file.filename or "").lower()
     if not filename.endswith((".xlsx", ".xls")):
         raise HTTPException(status_code=400, detail="请上传 .xlsx 或 .xls 文件")

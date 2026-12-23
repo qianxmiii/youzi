@@ -18,6 +18,7 @@ from .shipments_repository import ShipmentsRepository
 _ALLOWED_TABLES = frozenset(list_code_tables())
 
 _TABLE_LABELS: dict[str, str] = {
+    "expense_type_codes": "费用类型",
     "commerce_mark_codes": "港前运单标识",
     "channel_codes": "渠道",
     "country_codes": "国家",
@@ -41,6 +42,13 @@ def validate_table(table: str) -> str:
     name = table.strip()
     if name not in _ALLOWED_TABLES:
         raise ValueError(f"未知码表: {table}")
+    return name
+
+
+def _writable_table(table: str) -> str:
+    name = validate_table(table)
+    if name == "expense_type_codes":
+        raise ValueError("费用类型由 DPS 同步，请在 DPS 维护")
     return name
 
 
@@ -71,6 +79,8 @@ def _row_to_api(table: str, row: sqlite3.Row) -> dict[str, Any]:
         "createdTime": row["created_time"],
         "updatedTime": row["updated_time"],
     }
+    if table == "expense_type_codes":
+        out["note"] = row["note"]
     if table == "commerce_mark_codes":
         out["color"] = row["color"]
     if table == "port_codes":
@@ -156,6 +166,7 @@ class CodeTablesRepository:
         if search and search.strip():
             q = f"%{search.strip()}%"
             extra_fields = {
+                "expense_type_codes": ("note",),
                 "carrier_codes": ("carrier_id",),
                 "channel_codes": ("country", "category", "note", "dps_channel_name"),
                 "shipment_route_status_codes": ("dps_status",),
@@ -197,7 +208,7 @@ class CodeTablesRepository:
             return shipment_references(self._conn, table, code, ambiguous, limit, offset)
 
     def set_active(self, table: str, code: str, active: bool) -> bool:
-        t = validate_table(table)
+        t = _writable_table(table)
         with self._database.lock:
             cur = self._conn.execute(
                 f"UPDATE {t} SET is_active = ?, updated_time = ? WHERE code = ?",
@@ -217,7 +228,7 @@ class CodeTablesRepository:
         return _row_to_api(t, row) if row else None
 
     def insert_row(self, table: str, data: dict[str, Any]) -> dict[str, Any]:
-        t = validate_table(table)
+        t = _writable_table(table)
         payload = self._normalize_payload(t, data)
         code = payload["code"]
         now = now_str()
@@ -395,7 +406,7 @@ class CodeTablesRepository:
         return row
 
     def update_row(self, table: str, code: str, data: dict[str, Any]) -> dict[str, Any]:
-        t = validate_table(table)
+        t = _writable_table(table)
         c = code.strip()
         payload = self._normalize_payload(t, data, for_update=True)
         sets = ["name_zh = ?", "name_en = ?", "sort_order = ?", "is_active = ?", "updated_time = ?"]
@@ -498,7 +509,7 @@ class CodeTablesRepository:
         return row
 
     def upsert_row(self, table: str, data: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-        t = validate_table(table)
+        t = _writable_table(table)
         payload = self._normalize_payload(t, data)
         code = payload["code"]
         existing = self.get_row(t, code)
@@ -507,7 +518,7 @@ class CodeTablesRepository:
         return self.update_row(t, code, payload), False
 
     def delete_row(self, table: str, code: str) -> bool:
-        t = validate_table(table)
+        t = _writable_table(table)
         with self._database.lock:
             cur = self._conn.execute(f"DELETE FROM {t} WHERE code = ?", (code.strip(),))
             self._conn.commit()

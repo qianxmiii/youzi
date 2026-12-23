@@ -315,16 +315,10 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     from .shipment_order_status import migrate_legacy_shipment_status_codes
 
     migrate_legacy_shipment_status_codes(conn)
-    _backfill_tracking_summary(conn)
 
 
-def _backfill_tracking_summary(conn: sqlite3.Connection) -> None:
-    """从 internal_tracking_logs 回填内部轨迹摘要（仅补空摘要的行）。"""
-    has_internal = conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name='internal_tracking_logs'"
-    ).fetchone()
-    if not has_internal:
-        return
+def backfill_tracking_summary(conn: sqlite3.Connection) -> None:
+    """从 DPS 内部路由补齐运单摘要。"""
     conn.execute(
         f"""
         UPDATE {TABLE_NAME}

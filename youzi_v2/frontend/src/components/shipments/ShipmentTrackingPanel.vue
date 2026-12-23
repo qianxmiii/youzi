@@ -13,7 +13,7 @@ import {
   syncCarrierTracking,
   syncShipmentsRouteStatusFromDps,
 } from '@/api/shipments'
-import type { CarrierTrackingLog } from '@/types/tracking'
+import type { CarrierTrackingLog, TrackingLog } from '@/types/tracking'
 import type { Shipment } from '@/types/shipment'
 import { notifyTrackingSyncResult } from '@/utils/trackingSyncNotify'
 import { apiErrorMessage } from '@/utils/apiError'
@@ -32,10 +32,36 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
+  'tab-selected': [tab: 'internal' | 'carrier']
   'shipment-updated': [shipment: Shipment]
 }>()
 
-type LogRow = { id: string; trackingTime: string; trackingDesc: string; dpsNodeId?: string | null }
+function fullTrackingTime(value: string) {
+  const parts = value.trim().match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::(\d{2}))?/)
+  return parts ? parts[1] + ' ' + parts[2] + ':' + (parts[3] ?? '00') : value
+}
+
+type LogRow = Pick<TrackingLog, 'id' | 'trackingTime' | 'trackingDesc' | 'dpsNodeId' | 'dpsStatus' | 'dpsStatusName'>
+
+const statusHue: Record<string, number> = {
+  '202': 214, // 入库
+  '203': 255, // 出库
+  '204': 34,  // 出口报关
+  '205': 169, // 出口放行
+  '301': 232, // 离港
+  '306': 191, // 到港
+  '403': 145, // 进口放行
+  '501': 24,  // 提柜
+  '502': 279, // 中转仓
+  '509': 321, // 卡派预约
+  '510': 43,  // 快递派
+  '601': 120, // 签收
+}
+
+function nodeStatusStyle(log: LogRow) {
+  const hue = log.dpsStatusName?.includes('异常') ? 0 : statusHue[log.dpsStatus ?? '']
+  return hue == null ? undefined : { '--status-tone': hue + ' 76%' }
+}
 
 const message = useMessage()
 
@@ -108,6 +134,7 @@ function resetForShipment() {
 async function selectTab(tab: 'internal' | 'carrier') {
   if (activeTab.value === tab) return
   activeTab.value = tab
+  emit('tab-selected', tab)
   await load()
 }
 
@@ -127,6 +154,7 @@ watch(() => props.shipmentId, () => {
   load()
 })
 watch(() => props.initialTab, (tab) => {
+  if (activeTab.value === tab) return
   activeTab.value = tab
   load()
 })
@@ -263,7 +291,7 @@ async function handleSyncCarrier() {
         class="flex-1"
         :loading="syncingInternal"
         :disabled="syncingCarrier"
-        title="同步当前运单的内部轨迹和明细状态"
+        title="同步当前运单的内部路由和明细状态"
         @click="handleSyncInternal"
       >
         更新内部路由
@@ -324,7 +352,10 @@ async function handleSyncCarrier() {
               />
             </button>
             <div class="flex flex-wrap items-center gap-x-2">
-              <time class="timeline-time" :title="log.trackingTime">{{ log.trackingTime.replace(/^\d{4}-(\d\d-\d\d)[T ](\d\d:\d\d):\d\d$/, '$1 $2') }}</time>
+              <time class="timeline-time" :title="log.trackingTime">{{ fullTrackingTime(log.trackingTime) }}</time>
+              <span v-if="activeTab === 'internal' && log.dpsStatusName" class="node-status" :style="nodeStatusStyle(log)">
+                {{ log.dpsStatusName }}
+              </span>
               <NPopconfirm
                 v-if="activeTab === 'internal' && log.dpsNodeId?.trim()"
                 positive-text="删除"
@@ -420,7 +451,12 @@ async function handleSyncCarrier() {
               aria-hidden="true"
             />
           </button>
+          <div class="flex flex-wrap items-center gap-x-2">
             <div class="timeline-time">{{ log.trackingTime }}</div>
+            <span v-if="activeTab === 'internal' && log.dpsStatusName" class="node-status" :style="nodeStatusStyle(log)">
+              {{ log.dpsStatusName }}
+            </span>
+          </div>
           <div class="timeline-content mt-0.5">{{ log.trackingDesc }}</div>
         </li>
       </ul>
@@ -429,6 +465,22 @@ async function handleSyncCarrier() {
 </template>
 
 <style scoped>
+.node-status {
+  --status-tone: 215 12%;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  color: hsl(var(--status-tone) 27%);
+  background: hsl(var(--status-tone) 94%);
+}
+
+[data-theme='dark'] .node-status {
+  color: hsl(var(--status-tone) 80%);
+  background: hsl(var(--status-tone) 45% / 20%);
+}
+
 .tracking-tab-switch {
   background: rgb(241 245 249);
 }

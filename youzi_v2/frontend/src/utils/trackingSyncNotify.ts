@@ -10,11 +10,13 @@ type SyncMessage = {
 export function formatTrackingMessage(res: TrackingSyncResult, label = '轨迹') {
   const unassigned =
     res.unassigned && res.unassigned > 0 ? `，未匹配 vendor ${res.unassigned} 单` : ''
+  const statusOnly = label === '运单大状态'
   let text =
-    `${label}已更新：${res.updated}/${res.total} 单（${res.batches} 批×${res.batchSize}），新增 ${res.logCount} 条` +
+    `${label}已更新：${res.updated}/${res.total} 单（${res.batches} 批×${res.batchSize}）` +
+    (statusOnly ? '' : `，新增 ${res.logCount} 条`) +
     (res.skipped ? `，跳过 ${res.skipped} 单` : '') +
     (res.notFound ? `，未返回/失败 ${res.notFound} 单` : '') +
-    (res.empty ? `，无轨迹 ${res.empty} 单` : '') +
+    (res.empty ? `，${statusOnly ? '无可用状态' : '无轨迹'} ${res.empty} 单` : '') +
     (res.excludedNotInTransit ? `，已跳过不可同步 ${res.excludedNotInTransit} 单` : '') +
     unassigned
   if (res.groupAlertsCreated && res.groupAlertsCreated > 0) {

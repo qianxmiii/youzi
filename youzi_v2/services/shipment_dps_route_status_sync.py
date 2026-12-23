@@ -65,16 +65,6 @@ def pick_latest_milestone_from_nodes(
     return None, ranked[0] if ranked else None
 
 
-def pick_latest_node(nodes: list[dict[str, Any]]) -> dict[str, Any] | None:
-    if not nodes:
-        return None
-    return max(
-        nodes,
-        key=lambda n: normalize_tracking_time(str(n.get("nodeTime") or ""))
-        or str(n.get("nodeTime") or ""),
-    )
-
-
 def extract_atd_ata_from_nodes(nodes: list[dict[str, Any]]) -> dict[str, str]:
     """明细 301/306 节点最早 nodeTime → atd / ata（供空字段回写）。"""
     atd: str | None = None
@@ -217,8 +207,7 @@ def sync_route_status_by_waybill_ids(
             )
             ship = shipments_repo.get_by_shipment_no(sn) or ship
 
-        route_status, milestone_node = pick_latest_milestone_from_nodes(nodes)
-        latest = pick_latest_node(nodes) or {}
+        route_status, _ = pick_latest_milestone_from_nodes(nodes)
         prev_route = _opt_str(ship.get("routeStatus"))
         patch: dict[str, Any] = {}
 
@@ -274,18 +263,6 @@ def sync_route_status_by_waybill_ids(
                 continue
             if time_val != _opt_str(ship.get(api_key)):
                 patch[field] = time_val
-
-        node_expected = _opt_str(
-            (milestone_node or {}).get("estimatedDeliveryDate")
-        ) or _opt_str(latest.get("estimatedDeliveryDate"))
-        expected_from_tracking = next(
-            (candidate["candidateValue"] for candidate in candidates_repo.list_for_shipment(ship["id"])
-             if candidate["fieldName"] == "expected_delivery_time"),
-            None,
-        )
-        expected = expected_from_tracking or node_expected
-        if expected and expected != _opt_str(ship.get("expectedDeliveryTime")):
-            patch["expected_delivery_time"] = expected
 
         if patch:
             shipments_repo.update_row(ship["id"], patch)

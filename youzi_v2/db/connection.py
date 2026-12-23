@@ -93,6 +93,7 @@ class Database:
             from ..services.link_download import ensure_schema as ensure_link_download
             ensure_link_download(self._conn)
             internal_tracking_logs_table.ensure_schema(self._conn)
+            shipments_table.backfill_tracking_summary(self._conn)
             carrier_tracking_logs_table.ensure_schema(self._conn)
             tracking_sync_jobs_table.ensure_schema(self._conn)
             customers_table.ensure_schema(self._conn)

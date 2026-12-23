@@ -57,16 +57,24 @@ DPS 同步后：明细状态 206/402 自动开启清关异常；最新关键节�
 
 | 类型 | 存储表 | 同步入口 |
 |------|--------|----------|
-| 内部/WMS | internal_tracking_logs | 批量 `POST .../sync-tracking`，或按 DPS 运单 ID `POST .../sync-route-status-from-dps` |
+| 运单大状态 | shipments.status_code | 通过 POST /sync-tracking 查询，仅使用返回的状态码 2（转运中）或 3（已签收） |
+| 内部路由 | internal_tracking_logs | 按 DPS 运单 ID `POST .../sync-route-status-from-dps` |
 | 承运商 API | carrier_tracking_logs | `POST .../sync-carrier-tracking` |
 
 **自动同步**：Uvicorn 启动后 `tracking_sync_scheduler` 每 N 小时全量同步（默认 2 小时，仅 `IN_TRANSIT`）。配置见 [deployment.md](./deployment.md)。
 
-同步后更新 `latest_tracking_time`、`latest_tracking_desc`、`tracking_log_count`，并可能推进 `status_code`。ETD/ATD/ETA/ATA、入仓和预计送仓由内部轨迹回写。若转单号为空且轨迹含 `FedEx/UPS/DHL… + 合法单号`，同步写入 `tracking_number`（不覆盖已有值）。
 
-「更新明细状态」复用同一份 DPS 响应更新内部轨迹，按节点 ID 更新已有记录，并兼容此前按时间和描述保存的轨迹。没有状态码但具备时间和描述的节点仍显示在轨迹里。预计送仓优先用轨迹解析出的日期，接口的 `estimatedDeliveryDate` 用作补充。运单粗状态继续由整单同步或原内部轨迹接口推进，缺少 DPS 运单 ID 的运单可使用原批量查询。
+轨迹抽屉显示内部路由和承运商路由，节点时间精确到秒。内部路由按节点显示不同颜色的明细状态标签，只显示名称，优先使用码表中文名，其次使用 DPS 返回的名称。没有名称的节点不显示标签。停更提醒、轨迹搜索和时间回写使用 DPS 内部路由。物流接口只更新大状态，不保存轨迹正文。
+
+内部路由同步后更新 `latest_tracking_time`、`latest_tracking_desc`、`tracking_log_count`。ETD/ATD/ETA/ATA、入仓和预计送仓由内部轨迹回写。若转单号为空且轨迹含 `FedEx/UPS/DHL… + 合法单号`，同步写入 `tracking_number`（不覆盖已有值）。
+
+「更新明细状态」复用同一份 DPS 响应更新内部路由，按节点 ID 更新已有记录，并兼容此前按时间和描述保存的轨迹。没有状态码但具备时间和描述的节点仍显示在轨迹里。运单粗状态继续由整单同步或原内部轨迹接口推进，缺少 DPS 运单 ID 的运单可使用原批量查询。
+
+预计送仓仅接受人工填写及内部轨迹正文中可解析的送仓日期（如 `Expected to be delivered on 12/18`）。整单和明细同步均不使用节点的 `estimatedDeliveryDate` 回填。同一条已解析的轨迹重复同步时保留之后的人工修改或清空，新送仓轨迹或原文日期发生变化时可重新回写。历史日期不批量清除。
 
 节点的 `id`、`status`、`statusName`、`estimatedDeliveryDate` 分别写入 `dps_node_id`、`dps_status`、`dps_status_name`、`dps_estimated_delivery_date`。历史轨迹随该票后续的明细同步逐步补齐。系统会先按运单和节点 ID 定位，旧记录可按该票轨迹时间和描述匹配后补写。无需单独批量回填历史数据。
+
+单票或批量签收成功后，自动刷新本次签收运单的内部路由。单票可从成功提示的「查看路由」打开轨迹抽屉，手动删除带 ID 的默认签收节点。若 DPS 暂未返回新节点，稍后再次更新内部路由即可，无需重复签收。
 
 DPS 返回有效且节点 ID 完整的轨迹列表时，系统按 ID 移除源端已删除的本地轨迹。空响应、无法核对 ID 的响应和无 DPS 节点 ID 的旧轨迹保留原记录。
 

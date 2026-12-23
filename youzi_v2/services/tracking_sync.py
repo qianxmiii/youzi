@@ -1,8 +1,4 @@
-"""从物流 API 拉取运单轨迹并写入 internal_tracking_logs，更新运单内部摘要。
-
-手动指定运单号：以接口返回全量覆盖本地轨迹（删除 DPS 已删节点）。
-定时/全库同步：增量合并，只增不删。
-"""
+"""物流接口仅用于更新运单大状态，不保存轨迹内容。"""
 
 from __future__ import annotations
 from .sync_coordination import serialized_sync, pending_rows, checkpointed_rows, retry_item
@@ -14,7 +10,6 @@ from ..db.shipment_order_status import PRE_PORT_STATUSES
 from ..db.shipments_repository import ShipmentsRepository
 from ..db.tracking_logs_repository import TrackingLogsRepository
 from ..db.tracking_sync_jobs_repository import TrackingSyncJobsRepository
-from ..internal_tracking import is_internal_no_tracking_desc
 from .internal_batch_schedule import (
     is_internal_full_batch,
     record_internal_batch_finished,
@@ -22,27 +17,16 @@ from .internal_batch_schedule import (
 )
 from .shipment_group_alerts import evaluate_groups_after_tracking_sync
 from .shipment_sla_scan import evaluate_sla_after_tracking_sync
-from .tracking_time_writeback import recalculate_for_shipment_nos
 from .sync_log import make_sync_logger
 from .logistics_tracking import (
     BATCH_SIZE,
-    latest_from_logs,
     load_logistics_config,
-    logs_from_api_item,
     query_logistics_api,
     shipment_no_from_api_item,
     status_code_from_api_item,
-    status_label_from_api_item,
 )
 
 LogFn = Callable[[str], None]
-
-
-def _delivered_time_for_status(
-    status_code: str | None, latest_time: str
-) -> str | None:
-    """Legacy：签收时间改由 tracking_time_writeback 根据内部轨迹回写。"""
-    return None
 
 
 def _tracking_api_status_for_row(
@@ -76,7 +60,7 @@ def sync_all_tracking(
     if trigger == "scheduled" and is_internal_full_batch(shipment_nos):
         ok, skip_reason = should_run_scheduled_internal_batch(shipments_repo._database)
         if not ok:
-            out_log(f"[轨迹同步] 跳过全库同步：{skip_reason}")
+            out_log(f"[大状态同步] 跳过全库同步：{skip_reason}")
             return _skipped_internal_batch_result(log_lines, skip_reason or "")
 
     job_id: str | None = None
@@ -129,7 +113,6 @@ def _sync_all_tracking_body(
     batch_size = BATCH_SIZE
 
     manual_scope = bool(shipment_nos)
-    replace_logs = manual_scope and not after_route_add
     requested_nos = (
         len([s for s in shipment_nos if s and s.strip()]) if manual_scope else 0
     )
@@ -144,7 +127,7 @@ def _sync_all_tracking_body(
     excluded_not_in_transit = max(0, requested_nos - total) if manual_scope else 0
     if manual_scope:
         out_log(
-            f"[轨迹同步] 指定 {requested_nos} 单，可同步 {total} 单（含已签收）"
+            f"[大状态同步] 指定 {requested_nos} 单，可同步 {total} 单（含已签收）"
             + (
                 f"，未匹配 {excluded_not_in_transit} 单"
                 if excluded_not_in_transit
@@ -152,7 +135,7 @@ def _sync_all_tracking_body(
             )
         )
     if total == 0:
-        out_log("[轨迹同步] 无待同步运单（已签收不参与），跳过")
+        out_log("[大状态同步] 无待同步运单（已签收不参与），跳过")
         if jobs_repo is not None and job_id:
             jobs_repo.finish_job(
                 job_id,
@@ -168,7 +151,7 @@ def _sync_all_tracking_body(
             job_id=job_id,
         )
 
-    out_log(f"[轨迹同步] 开始，base_url={base_url}")
+    out_log("[大状态同步] 开始查询")
 
     api_items, query_errors = query_logistics_api(
         tracking_list,
@@ -179,12 +162,6 @@ def _sync_all_tracking_body(
 
     by_odd = {shipment_no_from_api_item(item): item for item in api_items}
     by_odd = {k: v for k, v in by_odd.items() if k}
-
-    out_log(
-        "[轨迹同步] 开始全量覆盖写入（以接口为准）…"
-        if replace_logs
-        else "[轨迹同步] 开始增量写入…"
-    )
 
     updated = 0
     skipped = 0
@@ -204,107 +181,28 @@ def _sync_all_tracking_body(
         raw_api_status = status_code_from_api_item(item)
         stored_status = (row.get("status_code") or "").strip()
         api_status = _tracking_api_status_for_row(stored_status, raw_api_status)
-        status_label = status_label_from_api_item(item)
-
-        logs = logs_from_api_item(item)
-        if not logs:
+        if not api_status:
             empty += 1
-            if after_route_add:
-                continue
-            if replace_logs:
-                tracking_repo.replace_for_shipment(sn, [])
-                shipments_repo.update_internal_tracking_summary(
-                    sn,
-                    "",
-                    "",
-                    log_count=0,
-                    status_code=api_status,
-                    delivered_time=_delivered_time_for_status(api_status, ""),
-                )
-                out_log(f"[轨迹同步] {sn} 接口无轨迹节点，已清空本地轨迹")
-                updated += 1
-                updated_shipment_nos.append(sn)
-            elif api_status and api_status != stored_status:
-                shipments_repo.update_internal_tracking_summary(
-                    sn,
-                    row.get("latest_tracking_time") or "",
-                    row.get("latest_tracking_desc") or "",
-                    status_code=api_status,
-                )
-                out_log(f"[轨迹同步] {sn} 报文 {status_label} -> {api_status}（无有效轨迹节点）")
-                updated += 1
-                updated_shipment_nos.append(sn)
-            elif is_internal_no_tracking_desc(row.get("latest_tracking_desc")):
-                shipments_repo.update_internal_tracking_summary(sn, "", "", log_count=0)
             continue
-
-        if replace_logs:
-            written = tracking_repo.replace_for_shipment(sn, logs)
-            log_count += written
-            latest_time, latest_desc = latest_from_logs(logs)
-            shipments_repo.update_internal_tracking_summary(
-                sn,
-                latest_time,
-                latest_desc,
-                log_count=written,
-                status_code=api_status,
-                delivered_time=_delivered_time_for_status(api_status, latest_time),
-            )
-            updated += 1
-            updated_shipment_nos.append(sn)
-            if api_status:
-                out_log(
-                    f"[轨迹同步] {sn} 全量覆盖 {written} 条，报文 {status_label} -> {api_status}，"
-                    f"最新 {latest_time}"
-                )
-            continue
-
-        inserted = tracking_repo.merge_logs_for_shipment(sn, logs)
-        log_count += inserted
-        latest_time, latest_desc = latest_from_logs(logs)
-        stored_time = row.get("latest_tracking_time") or ""
-        stored_desc = row.get("latest_tracking_desc") or ""
-        if after_route_add and stored_time > latest_time:
-            latest_time, latest_desc = stored_time, stored_desc
-            api_status = None
-        summary_same = latest_time == stored_time and latest_desc == stored_desc
-        status_same = not api_status or api_status == stored_status
-        if inserted == 0 and summary_same and status_same:
+        if api_status == stored_status:
             skipped += 1
             continue
-
-        count = tracking_repo.count_by_shipment_no(sn)
-        shipments_repo.update_internal_tracking_summary(
-            sn,
-            latest_time,
-            latest_desc,
-            log_count=count,
-            status_code=api_status,
-            delivered_time=_delivered_time_for_status(api_status, latest_time),
-        )
-        updated += 1
-        updated_shipment_nos.append(sn)
-        if api_status:
-            out_log(
-                f"[轨迹同步] {sn} 报文 {status_label} -> {api_status}，"
-                f"轨迹 {len(logs)} 条，最新 {latest_time}"
-            )
-        elif updated % 50 == 0 or idx == total:
-            out_log(
-                f"[轨迹同步] 进度 {idx}/{total}，"
-                f"已更新 {updated} 单，跳过 {skipped} 单，新增轨迹 {log_count} 条"
-            )
+        if shipments_repo.update_tracking_status(sn, stored_status, api_status):
+            updated += 1
+            updated_shipment_nos.append(sn)
+        else:
+            skipped += 1
 
     unique_errors = list(dict.fromkeys(query_errors))[:20]
     total_batches = (total + batch_size - 1) // batch_size
 
     out_log(
-        f"[轨迹同步] 完成：共 {total} 单，{total_batches} 批；"
-        f"更新 {updated} 单，跳过 {skipped} 单（摘要与状态均未变），"
-        f"新增轨迹 {log_count} 条；无轨迹 {empty} 单，API 未返回 {not_found} 单"
+        f"[大状态同步] 完成：共 {total} 单，{total_batches} 批；"
+        f"更新 {updated} 单，跳过 {skipped} 单，"
+        f"无可用状态 {empty} 单，API 未返回 {not_found} 单"
     )
     if unique_errors:
-        out_log(f"[轨迹同步] 接口错误 {len(unique_errors)} 条（详见响应 errors）")
+        out_log(f"[大状态同步] 接口错误 {len(unique_errors)} 条（详见响应 errors）")
 
     status = "failed" if unique_errors and updated == 0 else ("partial" if unique_errors else "success")
     if jobs_repo is not None and job_id:
@@ -338,17 +236,6 @@ def _sync_all_tracking_body(
         out_log,
     )
 
-    writeback_nos = (
-        [str(row["tracking_number"]).strip() for row in tracking_list if row.get("tracking_number")]
-        if manual_scope
-        else updated_shipment_nos
-    )
-    writeback = recalculate_for_shipment_nos(
-        shipments_repo._database,
-        writeback_nos,
-        log=out_log,
-    )
-
     return {
         "jobId": job_id,
         "total": total,
@@ -364,9 +251,6 @@ def _sync_all_tracking_body(
         "logs": log_lines[-200:],
         **group_alerts,
         **sla_alerts,
-        "timeWritebackProcessed": writeback.get("processed", 0),
-        "timeWritebackApplied": writeback.get("appliedTotal", 0),
-        "timeWritebackPendingReview": writeback.get("pendingReviewTotal", 0),
     }
 
 

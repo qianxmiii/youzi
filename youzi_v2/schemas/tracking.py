@@ -21,6 +21,9 @@ class TrackingLogRecord(BaseModel):
     tracking_time: str = Field(alias="trackingTime")
     tracking_desc: str = Field(alias="trackingDesc")
     created_time: str = Field(alias="createdTime")
+    dps_node_id: str | None = Field(default=None, alias="dpsNodeId")
+    dps_status: str | None = Field(default=None, alias="dpsStatus")
+    dps_status_name: str | None = Field(default=None, alias="dpsStatusName")
 
 
 class TrackingLogListResponse(BaseModel):

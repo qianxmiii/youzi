@@ -7,6 +7,7 @@ from __future__ import annotations
 import sqlite3
 
 TABLE_NAME = "internal_tracking_logs"
+WMS_TABLE = "wms_tracking_logs"
 
 # 异常跟踪按轨迹记录时间判断停更，包含通用摘要过滤的入库文案。
 # 使用 shipment_no / tracking_time 索引逐票定位最新一条。
@@ -23,8 +24,8 @@ LATEST_INTERNAL_LOG_TIME = "COALESCE(latest_internal.tracking_time, s.latest_tra
 LATEST_INTERNAL_LOG_DESC = "COALESCE(latest_internal.tracking_desc, s.latest_tracking_desc)"
 LEGACY_TABLE = "tracking_logs"
 
-_CREATE_SQL = f"""
-CREATE TABLE {TABLE_NAME} (
+_CREATE_SQL = """
+CREATE TABLE IF NOT EXISTS {table} (
     id TEXT PRIMARY KEY,
     shipment_no TEXT NOT NULL,
     tracking_time TEXT NOT NULL,
@@ -55,8 +56,10 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     ).fetchone()
     if current is None and legacy is not None:
         conn.execute(f"ALTER TABLE {LEGACY_TABLE} RENAME TO {TABLE_NAME}")
-    elif current is None:
-        conn.execute(_CREATE_SQL)
+    conn.execute(_CREATE_SQL.format(table=TABLE_NAME))
+    conn.execute(_CREATE_SQL.format(table=WMS_TABLE))
+    conn.execute(f"""CREATE UNIQUE INDEX IF NOT EXISTS idx_wms_logs_dedup
+        ON {WMS_TABLE}(shipment_no, tracking_time, tracking_desc)""")
     columns = {row[1] for row in conn.execute(f"PRAGMA table_info({TABLE_NAME})")}
     for column in _DPS_COLUMNS:
         if column not in columns:

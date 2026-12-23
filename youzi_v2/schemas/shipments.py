@@ -312,7 +312,7 @@ class ShipmentUpdateIn(BaseModel):
 
     def to_payload(self) -> dict[str, Any]:
         out = self.model_dump(exclude_none=True, exclude={"push_amz_update"})
-        for name in ("carrier_id", "tracking_number"):
+        for name in ("carrier_id", "tracking_number", "expected_delivery_time"):
             if name in self.model_fields_set and getattr(self, name) is None:
                 out[name] = None
         return out

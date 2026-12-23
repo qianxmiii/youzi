@@ -16,6 +16,7 @@ _lock = Lock()
 _inflight = set()
 _APPOINTMENT_DATE_PLACEHOLDER = re.compile(r"\{预计交仓日期\}|\bN/N\b", re.ASCII)
 _DELIVERED_DATE_PLACEHOLDER = '{完成派送日期}'
+_PICKUP_DATE_PLACEHOLDER = '{预计提柜日期}'
 _WAREHOUSE_PLACEHOLDER = '{派送仓库}'
 _PRESETS_KEY = 'shipment_route.presets'
 
@@ -103,13 +104,15 @@ def _time(value, default):
     return parsed.strftime('%Y-%m-%d %H:%M:%S')
 
 
-def add_routes(repo, config_path: Path, ids, node_time, estimated_delivery_date, node_desc, status):
+def add_routes(repo, config_path: Path, ids, node_time, estimated_delivery_date, node_desc, status, *, verify_tracking=None):
     ids = list(dict.fromkeys(str(i).strip() for i in ids if str(i).strip()))
     if not ids or len(ids) > 50:
         raise ValueError('请选择 1 至 50 票运单')
     description = node_desc.strip()
     if not description or len(description) > 2000:
         raise ValueError('节点描述不能为空，且最多 2000 个字符')
+    if _PICKUP_DATE_PLACEHOLDER in description:
+        raise ValueError('节点描述中的预计提柜日期尚未填写')
     if _APPOINTMENT_DATE_PLACEHOLDER.search(description):
         raise ValueError('节点描述中的预计交仓日期尚未填写')
     if _DELIVERED_DATE_PLACEHOLDER in description:
@@ -160,6 +163,10 @@ def add_routes(repo, config_path: Path, ids, node_time, estimated_delivery_date,
     def submit(entry):
         row, row_description = entry
         result = {'id': row['id'], 'shipmentNo': row['shipmentNo']}
+        if verify_tracking:
+            reason = verify_tracking(row)
+            if reason:
+                return {**result, "status": "skipped", "message": reason}
         try:
             response = requests.request(method, block['url'], json={**payload, 'nodeDesc': row_description, 'commerceWaybillId': str(row['waybillId']).strip()},
                                         headers={'Authorization': auth, 'Content-Type': 'application/json'}, timeout=timeout)
@@ -170,7 +177,7 @@ def add_routes(repo, config_path: Path, ids, node_time, estimated_delivery_date,
             body = response.json()
             if not isinstance(body, dict) or 'code' not in body:
                 return {**result, 'status': 'unknown', 'message': 'DPS 未明确确认成功，请核对远端结果'}
-            if body['code'] not in (0, '0', 200, '200'):
+            if body['code'] not in (0, '0', 200, '200') or body.get('success') is False or body.get('data') is False:
                 return {**result, 'status': 'failed', 'message': 'DPS 返回业务失败，请核对节点与授权'}
             return {**result, 'status': 'success', 'message': '新增成功'}
         except (requests.RequestException, ValueError):

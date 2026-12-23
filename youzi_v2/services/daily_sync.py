@@ -22,8 +22,9 @@ from .shipment_query_config import (
 STEPS = (
     ('pickup', '提货中运单'), ('warehoused', '已入仓运单'), ('transit', '在途运单'),
     ('payment', '同步未付款运单'),
-    ('dps_tracking', '内部轨迹和明细状态'), ('carrier', '承运商轨迹'),
+    ('dps_tracking', '内部路由和明细状态'), ('carrier', '承运商轨迹'),
     ('vessel_schedule', '从船公司更新挂靠'),
+    ('internal', '更新运单大状态'),
 )
 ACTIVE = {'queued', 'running'}
 TERMINAL = {'done', 'partial', 'waiting_authorization', 'interrupted'}
@@ -189,6 +190,9 @@ class DailySyncManager:
                 if not any(step['key'] == 'payment' for step in run['steps']):
                     run['steps'].insert(3, {'key': 'payment', 'label': dict(STEPS)['payment'],
                                             'status': 'pending', 'attempt': 0})
+                if not any(step['key'] == 'internal' for step in run['steps']):
+                    run['steps'].append({'key': 'internal', 'label': dict(STEPS)['internal'],
+                                         'status': 'pending', 'attempt': 0})
                 run.update(status='queued', message='已验证授权，等待开始每日同步')
                 self._persist(run)
                 result = self.public(run)

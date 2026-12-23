@@ -380,7 +380,7 @@ def list_shipment_tracking_milestones(item_id: str):
 
 @router.get("/api/v1/shipments/{item_id}/tracking-logs")
 def list_shipment_internal_tracking_logs(item_id: str, limit: int = 20, offset: int = 0):
-    """内部路由轨迹（internal_tracking_logs）。"""
+    """查询 DPS 内部路由。"""
     row = shipments_repo.get_by_id(item_id)
     if row is None:
         raise HTTPException(status_code=404, detail="运单不存在")
@@ -743,9 +743,7 @@ def batch_update_shipments(body: ShipmentBatchUpdateIn):
 @router.post("/api/v1/shipments/sync-tracking", response_model=TrackingSyncResult)
 def sync_shipments_internal_tracking(body: TrackingSyncRequest | None = Body(None)):
     """
-    从 config/config.json 的 base_url 拉取内部路由轨迹，
-    写入 internal_tracking_logs。全库同步为增量合并；指定 shipmentNos 时以接口全量覆盖本地轨迹（含已签收）。
-    afterRouteAdd 为 true 时，仅对指定运单增量合并，并纳入港前未取消运单。
+    从物流接口同步运单大状态，不写入轨迹或修改内部路由。
     """
     shipment_nos: list[str] | None = None
     after_route_add = bool(body and body.after_route_add)

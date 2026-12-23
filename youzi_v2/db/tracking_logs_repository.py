@@ -11,7 +11,8 @@ from .datetime_util import now_str
 from .internal_tracking_logs_table import TABLE_NAME
 
 
-def _row_to_api(row: sqlite3.Row) -> dict[str, Any]:
+def _row_to_api(row: sqlite3.Row, status_names: dict[str, str] | None = None) -> dict[str, Any]:
+    status = (row["dps_status"] or "").strip()
     return {
         "id": row["id"],
         "shipmentNo": row["shipment_no"],
@@ -19,7 +20,8 @@ def _row_to_api(row: sqlite3.Row) -> dict[str, Any]:
         "trackingDesc": row["tracking_desc"],
         "createdTime": row["created_time"],
         "dpsNodeId": row["dps_node_id"] or None,
-        "dpsStatus": row["dps_status"] or None,
+        "dpsStatus": status or None,
+        "dpsStatusName": (status_names or {}).get(status) or (row["dps_status_name"] or "").strip() or None,
     }
 
 
@@ -55,8 +57,13 @@ class TrackingLogsRepository:
                 """,
                 (sn, limit, offset),
             ).fetchall()
+            # Historical nodes can also carry non-milestone or disabled codes.
+            status_names = dict(self._conn.execute(
+                """SELECT trim(dps_status), trim(name_zh) FROM shipment_route_status_codes
+                   WHERE trim(dps_status) <> '' AND trim(name_zh) <> ''"""
+            ))
         return {
-            "items": [_row_to_api(r) for r in rows],
+            "items": [_row_to_api(r, status_names) for r in rows],
             "total": total,
             "limit": limit,
             "offset": offset,
@@ -106,81 +113,6 @@ class TrackingLogsRepository:
             )
             self._conn.commit()
             return cur.rowcount
-
-    def merge_logs_for_shipment(
-        self,
-        shipment_no: str,
-        logs: list[tuple[str, str]],
-    ) -> int:
-        """增量写入：仅插入 (运单号, 时间, 描述) 不存在的轨迹。返回新增条数。"""
-        sn = shipment_no.strip()
-        if not logs:
-            return 0
-        now = now_str()
-        inserted = 0
-        with self._database.lock:
-            for tracking_time, tracking_desc in logs:
-                cur = self._conn.execute(
-                    f"""
-                    INSERT OR IGNORE INTO {TABLE_NAME}
-                    (id, shipment_no, tracking_time, tracking_desc, created_time)
-                    VALUES (?, ?, ?, ?, ?)
-                    """,
-                    (str(uuid.uuid4()), sn, tracking_time, tracking_desc or "", now),
-                )
-                inserted += cur.rowcount
-            self._conn.commit()
-        return inserted
-
-    def replace_for_shipment(
-        self,
-        shipment_no: str,
-        logs: list[tuple[str, str]],
-    ) -> int:
-        """清空该运单旧轨迹后批量写入；同一 (时间, 描述) 去重后再插入。"""
-        sn = shipment_no.strip()
-        now = now_str()
-        seen: set[tuple[str, str]] = set()
-        unique_logs: list[tuple[str, str]] = []
-        for tracking_time, tracking_desc in logs:
-            key = (tracking_time, tracking_desc or "")
-            if key in seen:
-                continue
-            seen.add(key)
-            unique_logs.append(key)
-        with self._database.lock:
-            dps_rows = {
-                (r["tracking_time"], r["tracking_desc"]): r
-                for r in self._conn.execute(
-                    f"SELECT * FROM {TABLE_NAME} WHERE shipment_no = ? AND dps_node_id <> ''",
-                    (sn,),
-                )
-            }
-            self._conn.execute(
-                f"DELETE FROM {TABLE_NAME} WHERE shipment_no = ?",
-                (sn,),
-            )
-            for tracking_time, tracking_desc in unique_logs:
-                previous = dps_rows.get((tracking_time, tracking_desc))
-                self._conn.execute(
-                    f"""
-                    INSERT OR IGNORE INTO {TABLE_NAME}
-                    (id, shipment_no, tracking_time, tracking_desc, created_time,
-                     dps_node_id, dps_status, dps_status_name, dps_estimated_delivery_date)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        previous["id"] if previous else str(uuid.uuid4()),
-                        sn, tracking_time, tracking_desc,
-                        previous["created_time"] if previous else now,
-                        previous["dps_node_id"] if previous else "",
-                        previous["dps_status"] if previous else "",
-                        previous["dps_status_name"] if previous else "",
-                        previous["dps_estimated_delivery_date"] if previous else "",
-                    ),
-                )
-            self._conn.commit()
-            return len(unique_logs)
 
     def _remove_stale_signature(self, sn: str, start: str, end: str, remote_ids: set[str]) -> bool:
         """只撤销能追溯到已消失内部节点的自动签收和待审对照。调用方持有事务。"""

@@ -133,6 +133,7 @@ class RouteAddTests(unittest.TestCase):
     def test_unresolved_appointment_date_cannot_be_sent(self):
         with patch('youzi_v2.services.shipment_route_add.requests.request') as request:
             for placeholder, field in (
+                ('{预计提柜日期}', '预计提柜日期'),
                 ('{预计交仓日期}', '预计交仓日期'),
                 ('N/N', '预计交仓日期'),
                 ('{完成派送日期}', '完成派送日期'),

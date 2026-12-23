@@ -34,6 +34,7 @@ erDiagram
     shipments ||--o{ shipment_group_members : "belongs to"
     shipment_groups ||--|{ shipment_group_members : contains
     shipments ||--o{ internal_tracking_logs : has
+    shipments ||--o{ wms_tracking_logs : has
     shipments ||--o{ carrier_tracking_logs : has
     shipments ||--o{ shipment_exception_events : has
     shipments ||--o{ shipment_tracking_numbers : has
@@ -277,7 +278,8 @@ erDiagram
 
 | 表 | 文件 | 用途 |
 |----|------|------|
-| internal_tracking_logs | internal_tracking_logs_table.py | 内部/WMS 轨迹 |
+| internal_tracking_logs | internal_tracking_logs_table.py | DPS 内部路由和分表前的历史记录 |
+| wms_tracking_logs | internal_tracking_logs_table.py | 预留空表，运单大状态同步不写入轨迹 |
 | carrier_tracking_logs | carrier_tracking_logs_table.py | 承运商 API 轨迹 |
 | shipment_exception_events | shipment_exception_events_table.py | 异常开/关事件 |
 | shipment_tracking_numbers | shipment_tracking_numbers_table.py | 多跟踪号 |

@@ -1,4 +1,5 @@
-"""仅将转运中的 DPS 订单改为已签收，不推断签收时间。"""
+"""DPS 确认签收后拉取该批运单的内部路由，不自行生成签收节点。"""
+import logging
 import sqlite3
 from threading import Lock
 
@@ -6,6 +7,7 @@ import requests
 
 from ..db.shipment_order_status import STATUS_IN_TRANSIT, LEGACY_IN_TRANSIT, STATUS_DELIVERED
 from .shipment_query_config import load_config_json, resolve_dps_authorization
+from .shipment_dps_route_status_sync import sync_route_status_by_waybill_ids
 
 _sign_lock = Lock()
 _UNKNOWN = "签收结果未确认，请先在 DPS 核对，勿重复提交"
@@ -16,6 +18,7 @@ def sign_orders(repo, config_path, ids):
         raise ValueError("正在处理签收，请等待完成后刷新列表")
     try:
         orders = {}
+        shipment_nos = []
         for item_id in ids:
             row = repo.get_by_id(item_id)
             if not row or row["statusCode"] not in (STATUS_IN_TRANSIT, LEGACY_IN_TRANSIT):
@@ -26,6 +29,7 @@ def sign_orders(repo, config_path, ids):
             if waybill_id in orders.values():
                 raise ValueError("存在重复的 DPS 运单 ID，请核对所选订单")
             orders[item_id] = waybill_id
+            shipment_nos.append(row["shipmentNo"])
 
         try:
             config = load_config_json(config_path)
@@ -58,6 +62,16 @@ def sign_orders(repo, config_path, ids):
             repo.mark_dps_delivered(orders)
         except (sqlite3.Error, ValueError):
             raise ValueError("DPS 已确认签收，本地回写失败，请更新所选运单，勿重复提交") from None
-        return {"count": len(orders)}
     finally:
         _sign_lock.release()
+
+    # 签收已经提交成功，路由读取失败不能让客户端重试签收。
+    count = len(orders)
+    refreshed = 0
+    try:
+        if shipment_nos and all(sn and sn.strip() for sn in shipment_nos):
+            result = sync_route_status_by_waybill_ids(repo, config_path, shipment_nos)
+            refreshed = result["updated"] + result["unchanged"]
+    except Exception:
+        logging.getLogger(__name__).exception("DPS 已签收，内部路由刷新未完成")
+    return {"count": count, "routesRefreshed": refreshed}

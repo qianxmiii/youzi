@@ -443,6 +443,14 @@ def recalculate_for_shipment(
                 continue
 
             if field_name in AUTO_APPLY_FIELDS:
+                # 同一条预计送仓轨迹已处理过时，保留之后的人工修改。
+                if field_name == "expected_delivery_time" and database.conn.execute(
+                    f"""SELECT 1 FROM {CANDIDATES_TABLE}
+                        WHERE shipment_id = ? AND field_name = ? AND source_track_id = ?
+                        AND candidate_value = ? AND applied = 1""",
+                    (sid, field_name, candidate.source_track_id, candidate.candidate_value),
+                ).fetchone():
+                    continue
                 repo.upsert_candidate(
                     sid,
                     field_name=field_name,

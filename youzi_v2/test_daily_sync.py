@@ -158,7 +158,8 @@ class DailySyncTests(unittest.TestCase):
         self.runners['vessel_schedule'] = lambda *_: {'total': 1, 'updated': 1, 'scheduleChanges': [change]}
         self.start()
         result = self.finish()
-        self.assertEqual(result['steps'][-1]['scheduleChanges'], [change])
+        self.assertEqual(result['steps'][-1]['key'], 'internal')
+        self.assertEqual(result['steps'][-2]['scheduleChanges'], [change])
         history = list_tasks(self.db)[0]['details']
         self.assertIn('2026-12-01 → 2026-12-02', history)
         self.assertIn('2026-12-15 → 2026-12-18', history)
@@ -273,7 +274,7 @@ class DailySyncTests(unittest.TestCase):
         self.start(); first = self.finish()
         self.assertEqual(first['status'],'partial')
         self.assertEqual(first['steps'][4]['pendingCount'],1)
-        self.assertEqual(self.order, ['pickup','warehoused','transit','payment','carrier','vessel_schedule'])
+        self.assertEqual(self.order, ['pickup','warehoused','transit','payment','carrier','vessel_schedule','internal'])
         self.manager.start('', resume_id=first['id'])
         second = self.finish()
         self.assertEqual(second['status'],'done')
@@ -332,7 +333,7 @@ class DailySyncTests(unittest.TestCase):
 
 
 class TrackingResumeTests(unittest.TestCase):
-    def test_internal_resume_preserves_incremental_merge_and_skips_completed(self):
+    def test_internal_resume_updates_status_only_and_skips_completed(self):
         from .services import tracking_sync as tracking
         from .services.daily_sync import _Runtime
         step = {'candidates':['EXAMPLE-A','EXAMPLE-B'], 'completed':['EXAMPLE-A']}
@@ -340,19 +341,18 @@ class TrackingResumeTests(unittest.TestCase):
         token=gate.runtime.set(ctx)
         repo=Mock()
         repo.list_for_tracking_sync.return_value=[{'tracking_number':sn,'status_code':'IN_TRANSIT'} for sn in step['candidates']]
-        logs=Mock();logs.merge_logs_for_shipment.return_value=1;logs.count_by_shipment_no.return_value=1
+        logs=Mock()
         try:
             with patch.object(tracking,'load_logistics_config',return_value={'base_url':'https://example.invalid/track'}), \
-                 patch.object(tracking,'query_logistics_api',return_value=([{'odd':'EXAMPLE-B'}],[])), \
-                 patch.object(tracking,'logs_from_api_item',return_value=[('2026-11-01 00:00:00','example')]), \
+                 patch.object(tracking,'query_logistics_api',return_value=([{'odd':'EXAMPLE-B','status':'3'}],[])), \
                  patch.object(tracking,'evaluate_groups_after_tracking_sync',return_value={}), \
-                 patch.object(tracking,'evaluate_sla_after_tracking_sync',return_value={}), \
-                 patch.object(tracking,'recalculate_for_shipment_nos',return_value={}):
+                 patch.object(tracking,'evaluate_sla_after_tracking_sync',return_value={}):
                 result=tracking.sync_all_tracking(repo,logs,Path('example.json'))
             self.assertEqual(result['total'],1)
             self.assertEqual(repo.list_for_tracking_sync.call_args.args[0],['EXAMPLE-A','EXAMPLE-B'])
             self.assertTrue(repo.list_for_tracking_sync.call_args.kwargs['include_delivered'])
-            logs.merge_logs_for_shipment.assert_called_once()
+            repo.update_tracking_status.assert_called_once_with('EXAMPLE-B','IN_TRANSIT','3')
+            logs.merge_logs_for_shipment.assert_not_called()
             logs.replace_for_shipment.assert_not_called()
             self.assertEqual(set(step['completed']),{'EXAMPLE-A','EXAMPLE-B'})
         finally:

@@ -37,19 +37,23 @@ const shipmentOptions = computed(() => props.shipments.map(shipment => ({
   disabled: !shipment.waybillId?.trim(),
 })))
 const description = ref('')
+const pickupDate = ref<string | null>(null)
 const appointmentDate = ref<string | null>(null)
 const deliveredDate = ref<string | null>(null)
+const pickupDatePlaceholder = '{预计提柜日期}'
 const appointmentDatePlaceholder = '{预计交仓日期}'
 const deliveredDatePlaceholder = '{完成派送日期}'
 const warehousePlaceholder = '{派送仓库}'
-const descriptionFieldOptions = [appointmentDatePlaceholder, deliveredDatePlaceholder, warehousePlaceholder]
+const descriptionFieldOptions = [pickupDatePlaceholder, appointmentDatePlaceholder, deliveredDatePlaceholder, warehousePlaceholder]
   .map(key => ({ label: key.slice(1, -1), key }))
 const appointmentDatePattern = /\{预计交仓日期\}|\bN\/N\b/g
+const needsPickupDate = computed(() => description.value.includes(pickupDatePlaceholder))
 const needsAppointmentDate = computed(() => description.value.search(appointmentDatePattern) !== -1)
 const needsDeliveredDate = computed(() => description.value.includes(deliveredDatePlaceholder))
 const needsWarehouse = computed(() => description.value.includes(warehousePlaceholder))
 const missingWarehouseShipments = computed(() => targetShipments.value.filter(shipment => !shipment.addressCode?.trim()))
-const missingDescriptionDate = computed(() => (needsAppointmentDate.value && !appointmentDate.value)
+const missingDescriptionDate = computed(() => (needsPickupDate.value && !pickupDate.value)
+  || (needsAppointmentDate.value && !appointmentDate.value)
   || (needsDeliveredDate.value && !deliveredDate.value))
 
 function monthDay(date: string) {
@@ -58,6 +62,7 @@ function monthDay(date: string) {
 
 const resolvedDescription = computed(() => {
   let text = description.value.trim()
+  if (pickupDate.value) text = text.split(pickupDatePlaceholder).join(monthDay(pickupDate.value))
   if (appointmentDate.value) text = text.replace(appointmentDatePattern, monthDay(appointmentDate.value))
   if (deliveredDate.value) text = text.split(deliveredDatePlaceholder).join(monthDay(deliveredDate.value))
   return text
@@ -143,6 +148,7 @@ function isPresetSelected(preset: RoutePreset) {
 function applyPreset(preset: RoutePreset) {
   suggestDescription.value = false
   if (!props.carrierSource) {
+    pickupDate.value = null
     appointmentDate.value = null
     deliveredDate.value = null
   }
@@ -150,10 +156,10 @@ function applyPreset(preset: RoutePreset) {
   status.value = preset.status
 }
 
-watch([needsAppointmentDate, needsDeliveredDate], ([appointment, delivered]) => {
+watch([needsPickupDate, needsAppointmentDate, needsDeliveredDate], ([pickup, appointment, delivered]) => {
   const source = props.carrierSource
-  if (!source || appointment === delivered) return
-  const field = appointment ? appointmentDate : deliveredDate
+  if (!source || [pickup, appointment, delivered].filter(Boolean).length !== 1) return
+  const field = pickup ? pickupDate : appointment ? appointmentDate : deliveredDate
   field.value ??= carrierRouteDate(source.trackingDesc, source.trackingTime)
 })
 
@@ -210,6 +216,14 @@ const carrierSourceTime = computed(() => {
   return Number.isFinite(timestamp) && formatTime(timestamp) === time ? timestamp : null
 })
 
+function fillCarrierDescription() {
+  const text = props.carrierSource?.trackingDesc?.trim()
+  if (!text || !carrierVisible.value || busy.value || attempted.value) return
+  suggestDescription.value = false
+  description.value = text
+  descriptionInput.value?.focus()
+}
+
 async function copyCarrierSource(value: string, label: string) {
   try {
     await navigator.clipboard.writeText(value)
@@ -230,6 +244,7 @@ watch(() => props.show, async show => {
   nodeTime.value = props.carrierSource ? carrierSourceTime.value : now.getTime()
   deliveryTime.value = delivery.getTime()
   timeSettingsOpen.value = true
+  pickupDate.value = null
   appointmentDate.value = null
   deliveredDate.value = null
   suggestDescription.value = false
@@ -262,9 +277,9 @@ async function refreshAddedRoutes() {
   try {
     const sync = await syncTrackingAfterRouteAdd(shipmentNos)
     if (sync.errors.length || sync.notFound || sync.empty || sync.excludedNotInTransit || sync.total < shipmentNos.length) {
-      warnings.push('部分内部轨迹暂未同步')
+      warnings.push('部分运单大状态暂未同步')
     }
-  } catch { warnings.push('内部轨迹同步失败') }
+  } catch { warnings.push('运单大状态同步失败') }
   error.value = warnings.length ? `节点已新增。${warnings.join('。')}。可稍后重新回读。` : ''
 }
 
@@ -353,15 +368,26 @@ async function submit() {
       <div class="flex flex-wrap items-center justify-between gap-x-2">
         <h3 class="flex items-center gap-2 font-medium">承运商轨迹 <CarrierVisibilityToggle /></h3>
         <div v-if="carrierVisible && carrierSource.trackingTime" class="flex items-center gap-1 text-xs tabular-nums text-[var(--color-muted)]">
-          <span>{{ carrierSource.trackingTime }}</span>
+          <button
+            type="button" class="enabled:cursor-pointer enabled:hover:underline"
+            :disabled="busy || attempted || carrierSourceTime === null"
+            title="填入节点时间" @click="nodeTime = carrierSourceTime"
+          >{{ carrierSource.trackingTime }}</button>
           <NButton size="tiny" quaternary circle title="复制时间" aria-label="复制时间" @click="copyCarrierSource(carrierSource.trackingTime, '时间')">
             <template #icon><Copy :size="14" :stroke-width="ICON_STROKE" aria-hidden="true" /></template>
           </NButton>
         </div>
       </div>
       <p v-if="!carrierVisible">***</p>
-      <div v-else-if="carrierSource.trackingDesc" class="flex items-start gap-1">
-        <p class="max-h-24 min-w-0 flex-1 overflow-auto whitespace-pre-wrap break-words">{{ carrierSource.trackingDesc }}</p>
+      <div v-else-if="carrierSource.trackingDesc?.trim()" class="flex items-start gap-1">
+        <button
+          type="button" :disabled="busy || attempted"
+          class="flex min-w-0 flex-1 items-start gap-2 rounded text-left enabled:cursor-pointer enabled:hover:text-[var(--color-accent-text)]"
+          title="用承运商轨迹原文替换节点描述" @click="fillCarrierDescription"
+        >
+          <span class="max-h-24 min-w-0 flex-1 overflow-auto whitespace-pre-wrap break-words">{{ carrierSource.trackingDesc }}</span>
+          <span class="shrink-0 text-xs leading-6 text-[var(--color-accent-text)]">点击填入</span>
+        </button>
         <NButton size="tiny" quaternary circle title="复制原文" aria-label="复制原文" @click="copyCarrierSource(carrierSource.trackingDesc, '原文')">
           <template #icon><Copy :size="14" :stroke-width="ICON_STROKE" aria-hidden="true" /></template>
         </NButton>
@@ -398,7 +424,11 @@ async function submit() {
           </ul>
         </section>
       </div>
-      <div v-if="needsAppointmentDate || needsDeliveredDate" class="grid gap-2 sm:grid-cols-2">
+      <div v-if="needsPickupDate || needsAppointmentDate || needsDeliveredDate" class="grid gap-2 sm:grid-cols-2">
+        <div v-if="needsPickupDate">
+          <label class="mb-1 block text-sm">预计提柜日期</label>
+          <NDatePicker v-model:formatted-value="pickupDate" type="date" format="yyyy-MM-dd" value-format="yyyy-MM-dd" clearable :disabled="busy || attempted" placeholder="选择预计提柜日期" aria-label="预计提柜日期" class="w-full" />
+        </div>
         <div v-if="needsAppointmentDate">
           <label class="mb-1 block text-sm">预计交仓日期</label>
           <NDatePicker v-model:formatted-value="appointmentDate" type="date" format="yyyy-MM-dd" value-format="yyyy-MM-dd" clearable :disabled="busy || attempted" placeholder="选择约好的交仓日期" aria-label="预计交仓日期" class="w-full" />

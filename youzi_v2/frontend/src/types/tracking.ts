@@ -6,6 +6,7 @@ export interface TrackingLog {
   createdTime: string
   dpsNodeId?: string | null
   dpsStatus?: string | null
+  dpsStatusName?: string | null
 }
 
 export interface TrackingLogListResponse {

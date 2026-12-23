@@ -41,8 +41,8 @@ export interface ShipmentChannelFilterOption {
 }
 
 export function signDpsOrders(ids: string[]) {
-  return api<{ count: number }>('/api/v1/shipments/sign', {
-    method: 'POST', body: { ids }, retry: 0,
+  return api<{ count: number; routesRefreshed: number }>('/api/v1/shipments/sign', {
+    method: 'POST', body: { ids }, retry: 0, timeout: 600_000,
   })
 }
 
@@ -951,10 +951,10 @@ export async function batchReviewTrackingTimeCandidates(body: {
 
 export function checkShipmentProductCtns(ids: string[]) { return trackTask('核对件数', (taskId) => checkShipmentProductCtnsRequest(ids, taskId)) }
 
-export function syncTracking(shipmentNos?: string[]) { return trackTask('同步内部轨迹', (taskId) => syncTrackingRequest(shipmentNos, taskId)) }
+export function syncTracking(shipmentNos?: string[]) { return trackTask('更新运单大状态', (taskId) => syncTrackingRequest(shipmentNos, taskId)) }
 
 export function syncTrackingAfterRouteAdd(shipmentNos: string[]) {
-  return trackTask('新增路由 · 同步内部轨迹', taskId => syncTrackingRequest(shipmentNos, taskId, true))
+  return trackTask('新增路由 · 更新运单大状态', taskId => syncTrackingRequest(shipmentNos, taskId, true))
 }
 
 export function syncCarrierTracking(shipmentNos?: string[]) { return trackTask('同步承运商轨迹', (taskId) => syncCarrierTrackingRequest(shipmentNos, taskId)) }

@@ -1756,11 +1756,11 @@ async function handleSyncTracking(shipmentNos?: string[]) {
   syncingTracking.value = true
   try {
     const res = await syncTracking(shipmentNos)
-    notifyTrackingSyncResult(message, res, '内部轨迹')
+    notifyTrackingSyncResult(message, res, '运单大状态')
     await loadFreshnessStats()
     await loadList()
   } catch (e) {
-    message.error(e instanceof Error ? e.message : '更新内部轨迹失败')
+    message.error(e instanceof Error ? e.message : '更新运单大状态失败')
   } finally {
     syncingTracking.value = false
   }
@@ -2948,7 +2948,18 @@ function confirmSignOrders(rows = selectedRows.value) {
       signing.value = modal.loading = true
       try {
         const result = await signDpsOrders(ids)
-        message.success(`DPS 已签收 ${result.count} 票订单`)
+        const refreshed = result.routesRefreshed ?? 0
+        const complete = refreshed === result.count
+        const notice = complete
+          ? `已签收 ${result.count} 票，已刷新内部路由`
+          : `已签收 ${result.count} 票，内部路由已刷新 ${refreshed} 票。请手动刷新未完成的路由，无需重复签收。`
+        const signedRow = rows.length === 1 ? rows[0] : null
+        message.create(() => h('div', { class: 'flex items-center gap-2' }, [
+          notice,
+          signedRow && h(NButton, {
+            text: true, type: 'primary', onClick: () => openTrackingDrawer(signedRow, 'internal'),
+          }, () => '查看路由'),
+        ]), { type: complete ? 'success' : 'warning', duration: signedRow || !complete ? 8000 : 3500, closable: true })
         if (ids.length === selectedRows.value.length && selectedRows.value.every(row => ids.includes(row.id))) clearSelection()
       } catch (e) {
         const status = (e as { status?: number })?.status
@@ -3671,7 +3682,7 @@ useWorkspaceRefresh(() => {
             title="同步转运中、未知、查验；已签收不查"
             @click="handleSyncTracking()"
           >
-            更新全部内部轨迹
+            更新全部大状态
           </NButton>
           <NButton
             size="small"
@@ -3997,10 +4008,10 @@ useWorkspaceRefresh(() => {
           <NButton
             size="small"
             :loading="syncingTracking"
-            title="含已签收；以 DPS 接口全量覆盖本地轨迹（删除源端已删节点）"
+            title="含已签收，只更新运单大状态，保留原有路由和明细状态"
             @click="handleSyncSelectedInternal"
           >
-            更新选中内部轨迹
+            更新选中大状态
           </NButton>
           <NButton
             size="small"

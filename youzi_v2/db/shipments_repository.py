@@ -1199,7 +1199,7 @@ class ShipmentsRepository:
         with self._database.lock:
             if count is None:
                 count = self._conn.execute(
-                    "SELECT COUNT(*) AS c FROM internal_tracking_logs WHERE shipment_no = ?",
+                    f"SELECT COUNT(*) AS c FROM {INTERNAL_TRACKING_TABLE} WHERE shipment_no = ?",
                     (sn,),
                 ).fetchone()["c"]
             sets = [
@@ -1240,6 +1240,16 @@ class ShipmentsRepository:
                 new_time=latest_time,
                 new_desc=latest_desc,
             )
+
+    def update_tracking_status(self, shipment_no: str, previous: str, status: str) -> bool:
+        """只更新大状态，查询期间已发生变化的运单留待下次同步。"""
+        with self._database.lock, self._conn:
+            result = self._conn.execute(
+                f"""UPDATE {TABLE_NAME} SET status_code = ?, updated_time = ?
+                    WHERE shipment_no = ? AND TRIM(COALESCE(status_code, '')) = ?""",
+                (status, now_str(), shipment_no, previous),
+            )
+            return result.rowcount == 1
 
     def update_tracking_summary(
         self,

@@ -43,7 +43,6 @@ KNOWN_SYNC_FIELDS = frozenset(
         "amazon_ref_id",
         "bill_of_lading_no",
         "container_no",
-        "expected_delivery_time",
         "delivered_time",
         "status_code",
         "route_status",

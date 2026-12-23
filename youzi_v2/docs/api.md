@@ -107,7 +107,7 @@ curl -O -J "http://127.0.0.1:3001/api/v1/tools/image-link-zip/jobs/{jobId}/downl
 
 ### DPS 订单签收
 
-`POST /api/v1/shipments/sign` 接收 `ids` 数组（1 至 50 个本地运单 ID）。仅允许转运中的订单，缺少或重复 DPS ID 时整批不提交。使用根级 DPS 授权及 `dps_updateOrderStatus.url`、`method`（默认 PUT），按字符串数组 `commerceWaybillIds` 一次提交，状态固定为 `"3"`。按 DPS 整批成功响应更新本地订单状态并返回 `count`，不改签收时间、明细状态或轨迹。结果不明确时不自动重试，应先核对 DPS 再更新所选运单。
+`POST /api/v1/shipments/sign` 接收 `ids` 数组（1 至 50 个本地运单 ID）。仅允许转运中的订单，缺少或重复 DPS ID 时整批不提交。使用根级 DPS 授权及 `dps_updateOrderStatus.url`、`method`（默认 PUT），按字符串数组 `commerceWaybillIds` 一次提交，状态固定为 `"3"`。DPS 确认成功并写入本地状态后，按本批运单号刷新一次内部路由，沿用明细状态和轨迹时间回写规则。返回签收数量 `count` 和成功读取非空路由的数量 `routesRefreshed`，后者包含无变化的运单，不保证新节点已由 DPS 返回。刷新失败不撤销或重试签收。签收结果不明确时应先核对 DPS 再更新所选运单。
 
 前缀：`/api/v1/shipments`
 

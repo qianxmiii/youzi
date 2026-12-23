@@ -237,10 +237,10 @@ async function handleSyncSelectedInternal() {
   syncingTracking.value = true
   try {
     const res = await syncTracking(nos)
-    notifyTrackingSyncResult(message, res, '内部轨迹')
+    notifyTrackingSyncResult(message, res, '运单大状态')
     await Promise.all([load(), loadSummary()])
   } catch (e) {
-    message.error(e instanceof Error ? e.message : '更新内部轨迹失败')
+    message.error(e instanceof Error ? e.message : '更新运单大状态失败')
   } finally {
     syncingTracking.value = false
   }
@@ -1290,10 +1290,10 @@ useWorkspaceRefresh(() => { void load(); void loadSummary() })
         <NButton
           size="small"
           :loading="syncingTracking"
-          title="含已签收；以 DPS 接口全量覆盖本地轨迹（删除源端已删节点）"
+          title="含已签收，只更新运单大状态，保留原有路由和明细状态"
           @click="handleSyncSelectedInternal"
         >
-          更新选中内部轨迹
+          更新选中大状态
         </NButton>
         <NButton
           size="small"

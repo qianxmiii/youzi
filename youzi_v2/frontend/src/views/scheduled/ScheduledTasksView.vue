@@ -141,7 +141,7 @@ function applyDpsTransitTimePickers(c: ScheduledTaskOverview['config']) {
 
 const SOURCE_LABEL: Record<string, string> = {
   carrier: '承运商轨迹',
-  internal: '内部轨迹',
+  internal: '运单大状态',
 }
 
 const TRIGGER_LABEL: Record<string, string> = {
@@ -151,7 +151,7 @@ const TRIGGER_LABEL: Record<string, string> = {
 
 const jobSourceOptions = [
   { label: '全部', value: '' },
-  { label: '内部轨迹', value: 'internal' },
+  { label: '运单大状态', value: 'internal' },
   { label: '承运商轨迹', value: 'carrier' },
 ]
 
@@ -302,7 +302,7 @@ async function onRunInternal() {
     const res = await runScheduledInternalSync()
     const msg = syncResultMessage(res)
     if (msg.type === 'warning') message.warning(msg.text)
-    else message.success(`内部轨迹：${msg.text}`)
+    else message.success(`运单大状态：${msg.text}`)
     await load()
   } catch (e) {
     message.error(e instanceof Error ? e.message : '执行失败')
@@ -521,7 +521,7 @@ const statusCards = computed(() => {
   const ct = overview.value.carrierToday
   return [
     {
-      label: '内部轨迹 · 全库', enabled: c.internalEnabled,
+      label: '运单大状态 · 全库', enabled: c.internalEnabled,
       value: c.lastInternalFinished || '尚无',
       hint: `今日 ${it.jobCount} 次 · 更新 ${it.updatedShipments} 单`,
     },
@@ -725,7 +725,7 @@ onMounted(load)
             <NButton size="small" type="primary" :loading="saving" @click="onSave">保存配置</NButton>
           </div>
           <NForm label-placement="left" label-width="120" size="small">
-            <NFormItem label="内部轨迹">
+            <NFormItem label="运单大状态">
               <NSpace align="center">
                 <NSwitch v-model:value="form.internalEnabled" />
                 <span class="text-xs text-[var(--color-muted)]">启用定时</span>

@@ -242,7 +242,6 @@ def dps_row_to_shipment(row: dict[str, Any]) -> dict[str, Any] | None:
         "customer_shipment_id": customer_shipment_id,
         "amazon_ref_id": _opt_str(params.get("amazonReferenceID")),
         "bill_of_lading_no": _opt_str(params.get("ladingBillNum")),
-        "expected_delivery_time": _opt_str(route.get("estimatedDeliveryDate")),
         "delivered_time": _opt_str(row.get("signingTime")),
         "latest_tracking_time": _opt_str(route.get("nodeTime"))
         or _opt_str(row.get("warehouseEntryTime")),

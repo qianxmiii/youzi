@@ -14,6 +14,7 @@ class ChannelIn(BaseModel):
         validation_alias=AliasChoices("nameEn", "name_en"),
     )
     country: str = ""
+    delivery_method: str | None = Field(default=None, alias="deliveryMethod")
     category: str = ""
     note: str = ""
     dps_channel_name: str = Field(
@@ -35,6 +36,7 @@ class ChannelUpdateIn(BaseModel):
     name_zh: str | None = Field(default=None, validation_alias=AliasChoices("nameZh", "name_zh"))
     name_en: str | None = Field(default=None, validation_alias=AliasChoices("nameEn", "name_en"))
     country: str | None = None
+    delivery_method: str | None = Field(default=None, alias="deliveryMethod")
     category: str | None = None
     note: str | None = None
     dps_channel_name: str | None = Field(

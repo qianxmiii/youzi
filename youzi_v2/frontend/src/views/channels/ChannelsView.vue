@@ -19,6 +19,8 @@ import ChannelSlaModal from '@/components/channels/ChannelSlaModal.vue'
 import {
   createChannel,
   deleteChannel,
+  deliveryMethodOptions,
+  type DeliveryMethod,
   getChannelMeta,
   listChannels,
   seedDefaultChannels,
@@ -45,6 +47,7 @@ const { selection, referenceColumn } = useReferences(() => 'channel_codes')
 const { renderSwitch, copyCell, statusFilter } = useCodeTableTools(() => 'channel_codes', load)
 const search = ref('')
 const filterCountry = ref<string | null>(null)
+const filterDeliveryMethod = ref<DeliveryMethod | null>(null)
 const filterCategory = ref<string | null>(null)
 const page = ref(1)
 const pageSize = ref(50)
@@ -91,6 +94,7 @@ async function load() {
       activeOnly: statusFilter.value === null ? undefined : Boolean(statusFilter.value),
       search: search.value.trim() || undefined,
       country: filterCountry.value || undefined,
+      deliveryMethod: filterDeliveryMethod.value || undefined,
       category: filterCategory.value || undefined,
       limit: pageSize.value,
       offset: (page.value - 1) * pageSize.value,
@@ -244,6 +248,15 @@ const columns: DataTableColumns<Channel> = [
         ? h(NTag, { size: 'small', bordered: false, type: categoryTagType(row.category) }, () => row.category)
         : h('span', { class: 'text-zinc-500' }, '—'),
   },
+  {
+    title: '尾端派送方式',
+    key: 'deliveryMethod',
+    width: 120,
+    render: row => h(NTag, {
+      size: 'small', bordered: false,
+      type: row.deliveryMethod === '卡派' ? 'info' : row.deliveryMethod === '快递派' ? 'success' : 'default',
+    }, () => row.deliveryMethod),
+  },
   referenceColumn,
   {
     title: '时效',
@@ -317,7 +330,7 @@ watch(search, () => {
   if (searchTimer) clearTimeout(searchTimer)
   searchTimer = setTimeout(load, 300)
 })
-watch([filterCountry, filterCategory, statusFilter], () => {
+watch([filterCountry, filterCategory, filterDeliveryMethod, statusFilter], () => {
   if (page.value !== 1) page.value = 1
   else void load()
 })
@@ -352,6 +365,14 @@ onMounted(async () => {
         style="width: 7.5rem"
       />
       <NSelect
+        v-model:value="filterDeliveryMethod"
+        :options="deliveryMethodOptions"
+        clearable
+        placeholder="尾端派送方式"
+        size="small"
+        style="width: 9rem"
+      />
+      <NSelect
         v-model:value="filterCountry"
         :options="countryOptions"
         clearable
@@ -381,7 +402,7 @@ onMounted(async () => {
         size="small"
         flex-height
         class="h-full"
-        :scroll-x="1380"
+        :scroll-x="1500"
       />
     </div>
 

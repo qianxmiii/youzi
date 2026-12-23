@@ -11,6 +11,8 @@ class TrackingFreshnessBucket(BaseModel):
 
 
 class TrackingFreshnessStats(BaseModel):
+    missingExpressNumber: int = 0
+    pendingTrackingRoute: int = 0
     model_config = ConfigDict(populate_by_name=True)
 
     internal: TrackingFreshnessBucket

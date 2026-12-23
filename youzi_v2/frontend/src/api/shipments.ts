@@ -143,6 +143,8 @@ export function buildShipmentListQuery(params: ListShipmentsParams): Record<stri
   if (params.noTracking) q.noTracking = 'true'
   if (params.noZipcode) q.noZipcode = 'true'
   if (params.missingAmazonRefs) q.missingAmazonRefs = 'true'
+  if (params.missingExpressNumber) q.missingExpressNumber = 'true'
+  if (params.pendingTrackingRoute) q.pendingTrackingRoute = 'true'
   if (params.hasTrackingNumber) q.hasTrackingNumber = 'true'
   if (params.groupId?.trim()) q.groupId = params.groupId.trim()
   if (params.groupNo?.trim()) q.groupNo = params.groupNo.trim()
@@ -235,6 +237,8 @@ export interface ListShipmentsParams {
   noTracking?: boolean
   noZipcode?: boolean
   missingAmazonRefs?: boolean
+  missingExpressNumber?: boolean
+  pendingTrackingRoute?: boolean
   hasTrackingNumber?: boolean
   groupId?: string
   groupNo?: string
@@ -363,6 +367,12 @@ export async function previewShipmentAmzPush(
 ): Promise<AmzPushResult> {
   return api<AmzPushResult>(`/api/v1/shipments/${id}/amz-push-preview`, {
     query: destPort ? { destPort } : undefined,
+  })
+}
+
+export function fillExpressNumber(id: string, trackingNumber: string, shipmentNo?: string) {
+  return api('/api/v1/shipments/' + encodeURIComponent(id) + '/fill-express-number', {
+    method: 'POST', body: { trackingNumber, shipmentNo }, retry: 0,
   })
 }
 

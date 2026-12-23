@@ -8,7 +8,7 @@ from typing import Any
 
 from .amz_update_port_rules import LEGS, RULE_KINDS, TRANSPORT_MODES
 from .channel_seeds import CHANNEL_CATEGORIES
-from .code_tables import list_code_tables
+from .code_tables import delivery_method, list_code_tables
 from .shipment_exception_phase import DEFAULT_EXCEPTION_PHASE, normalize_exception_phase
 from .connection import Database
 from .code_references import add_shipment_counts, shipment_references
@@ -87,6 +87,7 @@ def _row_to_api(table: str, row: sqlite3.Row) -> dict[str, Any]:
         out["portType"] = row["port_type"]
     if table == "channel_codes":
         out["country"] = row["country"] if "country" in row.keys() else ""
+        out["deliveryMethod"] = row["delivery_method"]
         out["category"] = row["category"] if "category" in row.keys() else ""
         out["note"] = row["note"] if "note" in row.keys() else ""
         out["dpsChannelName"] = (
@@ -256,9 +257,9 @@ class CodeTablesRepository:
                 self._conn.execute(
                     f"""
                     INSERT INTO {t} (
-                        code, name_zh, name_en, country, category, note, dps_channel_name,
+                        code, name_zh, name_en, country, category, delivery_method, note, dps_channel_name,
                         sort_order, is_active, created_time, updated_time
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         code,
@@ -266,6 +267,7 @@ class CodeTablesRepository:
                         payload["name_en"],
                         payload["country"],
                         payload["category"],
+                        payload["delivery_method"] or "卡派/快递派",
                         payload["note"],
                         payload["dps_channel_name"],
                         payload["sort_order"],
@@ -424,10 +426,11 @@ class CodeTablesRepository:
             sets.insert(2, "port_type = ?")
             vals.insert(2, payload["port_type"])
         if t == "channel_codes":
-            sets[1:1] = ["country = ?", "category = ?", "note = ?", "dps_channel_name = ?"]
+            sets[1:1] = ["country = ?", "category = ?", "delivery_method = COALESCE(?, delivery_method)", "note = ?", "dps_channel_name = ?"]
             vals[1:1] = [
                 payload["country"],
                 payload["category"],
+                payload["delivery_method"],
                 payload["note"],
                 payload["dps_channel_name"],
             ]
@@ -578,6 +581,7 @@ class CodeTablesRepository:
                 raise ValueError(f"大类须为: {' / '.join(CHANNEL_CATEGORIES)}")
             out["country"] = country
             out["category"] = category
+            out["delivery_method"] = delivery_method(data)
             out["note"] = note
             out["dps_channel_name"] = dps_channel_name
         if table == "carrier_codes":

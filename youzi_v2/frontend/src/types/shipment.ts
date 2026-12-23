@@ -1,6 +1,8 @@
 import type { ShipmentGroupSummary } from '@/types/shipmentGroup'
 
 export interface Shipment {
+  missingExpressNumber?: 'pending' | 'overdue' | null
+  trackingRouteState?: 'ready' | 'conflict' | 'skip'
   commerceMarkIds?: string[]
   commerceMarks?: {id:string; name:string; color:string}[]
   id: string

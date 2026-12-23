@@ -1,5 +1,9 @@
 import { api } from './client'
 
+export const deliveryMethods = ['卡派', '快递派', '卡派/快递派'] as const
+export type DeliveryMethod = typeof deliveryMethods[number]
+export const deliveryMethodOptions = deliveryMethods.map(value => ({ label: value, value }))
+
 export interface Channel {
   shipmentCount?: number
   ambiguousShipmentCount?: number
@@ -8,6 +12,7 @@ export interface Channel {
   nameEn: string
   country: string
   category: string
+  deliveryMethod: DeliveryMethod
   note: string
   /** DPS 系统渠道名，用于同步时映射到本地 code */
   dpsChannelName: string
@@ -35,6 +40,7 @@ export interface ChannelPayload {
   nameEn?: string
   country: string
   category: string
+  deliveryMethod?: DeliveryMethod
   note?: string
   dpsChannelName?: string
   sortOrder?: number
@@ -56,6 +62,7 @@ export async function listChannels(params?: {
   search?: string
   country?: string
   category?: string
+  deliveryMethod?: DeliveryMethod
   includeReferences?: boolean
   activeOnly?: boolean
   limit?: number
@@ -65,6 +72,7 @@ export async function listChannels(params?: {
   if (params?.includeReferences) q.includeReferences = true
   if (params?.search) q.search = params.search
   if (params?.country) q.country = params.country
+  if (params?.deliveryMethod) q.deliveryMethod = params.deliveryMethod
   if (params?.category) q.category = params.category
   if (params?.activeOnly !== undefined) q.activeOnly = params.activeOnly
   if (params?.limit !== undefined) q.limit = params.limit

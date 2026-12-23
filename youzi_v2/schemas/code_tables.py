@@ -22,6 +22,7 @@ class CodeTableRecordIn(BaseModel):
         default="both", validation_alias=AliasChoices("portType", "port_type")
     )
     country: str = Field(default="")
+    delivery_method: str | None = Field(default=None, alias="deliveryMethod")
     category: str = Field(default="")
     note: str = Field(default="")
     carrier_id: str = Field(
@@ -48,6 +49,7 @@ class CodeTableUpdateIn(BaseModel):
         default="both", validation_alias=AliasChoices("portType", "port_type")
     )
     country: str = Field(default="")
+    delivery_method: str | None = Field(default=None, alias="deliveryMethod")
     category: str = Field(default="")
     note: str = Field(default="")
     carrier_id: str = Field(

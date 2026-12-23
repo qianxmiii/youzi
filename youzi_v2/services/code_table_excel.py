@@ -115,6 +115,7 @@ def parse_excel_rows(
             payload["carrier_id"] = _cell_str(pick("carrier_id")) or ""
         if table == "channel_codes":
             payload["country"] = _cell_str(pick("country")) or ""
+            payload["delivery_method"] = _cell_str(pick("delivery_method"))
             payload["category"] = _cell_str(pick("category")) or ""
             payload["note"] = _cell_str(pick("note")) or ""
             payload["dps_channel_name"] = (
@@ -174,6 +175,7 @@ def build_template_bytes(table: str) -> bytes:
             "英文名",
             "国家",
             "大类",
+            "尾端派送方式",
             "备注",
             "DPS渠道名",
             "排序",
@@ -185,6 +187,7 @@ def build_template_bytes(table: str) -> bytes:
             "Sea Truck Standard Service - LAX",
             "美国",
             "普船",
+            "卡派",
             "",
             "海卡经济达-洛杉矶",
             10,

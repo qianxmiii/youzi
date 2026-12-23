@@ -23,6 +23,8 @@ from .shipment_list_filters import (
     append_delivery_risk,
     append_exact_in_column,
     append_has_ata,
+    EXPRESS_NUMBER_STATE_SQL,
+    MISSING_EXPRESS_NUMBER_SQL,
     append_has_tracking_number,
     append_keyword_search,
     append_missing_field,
@@ -96,6 +98,7 @@ _LIST_FROM = (
     f"LEFT JOIN {CUSTOMERS_TABLE} cu ON TRIM(s.customer) = cu.customer_name"
 )
 _LIST_SELECT = (
+    f"{EXPRESS_NUMBER_STATE_SQL} AS _missing_express_number, "
     "s.*, cc.name_zh AS _channel_name_zh, cc.category AS _channel_category, "
     "COALESCE(NULLIF(TRIM(crc.name_zh), ''), NULLIF(TRIM(crc_by_id.name_zh), '')) "
     "AS _carrier_name_zh, "
@@ -249,6 +252,7 @@ def _row_to_api(row: sqlite3.Row) -> dict[str, Any]:
         "carrierId": row["carrier_id"],
         "waybillId": row["waybill_id"] if "waybill_id" in row.keys() else None,
         "remark": row["remark"] if "remark" in row.keys() else None,
+        "missingExpressNumber": row["_missing_express_number"] if "_missing_express_number" in row.keys() else None,
         "trackingNumber": row["tracking_number"],
         "expressCode": row["express_code"] if "express_code" in row.keys() else None,
         "customerLang": (
@@ -536,6 +540,8 @@ class ShipmentsRepository:
         no_tracking: bool | None = None,
         no_zipcode: bool | None = None,
         missing_amazon_refs: bool | None = None,
+        missing_express_number: bool | None = None,
+        pending_tracking_route: bool | None = None,
         has_tracking_number: bool | None = None,
         group_id: str | None = None,
         group_no: str | None = None,
@@ -782,6 +788,13 @@ class ShipmentsRepository:
             conditions.append("(s.zipcode IS NULL OR TRIM(s.zipcode) = '')")
         if missing_amazon_refs:
             conditions.append(missing_amazon_refs_sql(alias="s"))
+        if missing_express_number:
+            conditions.append(MISSING_EXPRESS_NUMBER_SQL)
+        if pending_tracking_route:
+            from ..services.tracking_number_route import pending_ids
+            ids = pending_ids(self._database)
+            conditions.append("s.id IN (" + ",".join("?" for _ in ids) + ")" if ids else "0")
+            params.extend(ids)
         if has_tracking_number is True:
             append_has_tracking_number(conditions)
         if group_id and group_id.strip():
@@ -985,6 +998,10 @@ class ShipmentsRepository:
                 WHERE {PENDING_REVIEW_SQL}
                 """
             ).fetchone()["c"]
+            missing_express = self._conn.execute(
+                f"""SELECT COUNT(*) FROM {TABLE_NAME} s JOIN {CHANNEL_CODES_TABLE} cc
+                    ON s.channel_code = cc.code WHERE {MISSING_EXPRESS_NUMBER_SQL}"""
+            ).fetchone()[0]
             missing_amazon = self._conn.execute(
                 f"""
                 SELECT COUNT(*) AS c FROM {TABLE_NAME} s
@@ -1006,6 +1023,7 @@ class ShipmentsRepository:
                 "none": int(row["carrier_none"] or 0),
             },
             "carrierAheadOfInternal": int(row["carrier_ahead_of_internal"] or 0),
+            "missingExpressNumber": missing_express,
             "pendingTrackingTimeReview": int(pending or 0),
             "internalStale7d": int(row["internal_stale_7d"] or 0),
             "internalStale14d": int(row["internal_stale_14d"] or 0),

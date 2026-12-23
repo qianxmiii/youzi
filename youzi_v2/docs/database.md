@@ -164,6 +164,8 @@ erDiagram
 
 ### channels（渠道）
 
+渠道表 `channel_codes` 的 `delivery_method`（接口字段 `deliveryMethod`）可选卡派、快递派或「卡派/快递派」。启动时自动补列，已有渠道及新建渠道默认为「卡派/快递派」。复制渠道沿用原值，旧版码表 Excel 未提供「尾端派送方式」时保留已有配置。该字段仅描述渠道可用方式，单票派送仍按运单信息判断。
+
 通过 `db/channels_repository.py` 管理，含默认种子 `channel_seeds.py`（「渠道清单.xlsx」全量，约 105 条）。主键 `code` 写入运单 `channel_code`；`dps_channel_name`（API：`dpsChannelName`，对应 DPS `cnName`）用于同步映射。`POST /api/v1/channels/seed-defaults` 会**清空**现有渠道后全量导入，并把运单中等于英文 `name` 的 `channel_code` 映射到新 `code`。
 
 ### shipment_groups / shipment_group_members（运单分组）

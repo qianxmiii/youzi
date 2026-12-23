@@ -5,6 +5,7 @@ from __future__ import annotations
 import sqlite3
 from typing import Any
 
+from .code_tables import delivery_method as parse_delivery_method
 from .channel_seeds import CHANNEL_CATEGORIES, CHANNEL_SEEDS
 from .channel_sla_rules_table import TABLE_NAME as SLA_TABLE
 from .connection import Database
@@ -26,6 +27,7 @@ def _row_to_api(row: sqlite3.Row) -> dict[str, Any]:
         "nameZh": row["name_zh"] or "",
         "nameEn": row["name_en"] or "",
         "country": row["country"] if "country" in row.keys() else "",
+        "deliveryMethod": row["delivery_method"],
         "category": row["category"] if "category" in row.keys() else "",
         "note": row["note"] if "note" in row.keys() else "",
         "dpsChannelName": (
@@ -77,6 +79,7 @@ class ChannelsRepository:
         search: str | None = None,
         country: str | None = None,
         category: str | None = None,
+        delivery_method: str | None = None,
         active_only: bool | None = None,
         limit: int = 200,
         offset: int = 0,
@@ -95,6 +98,9 @@ class ChannelsRepository:
         if country and country.strip():
             conditions.append("c.country = ?")
             params.append(country.strip())
+        if delivery_method:
+            conditions.append("c.delivery_method = ?")
+            params.append(parse_delivery_method({"delivery_method": delivery_method}))
         if category and category.strip():
             conditions.append("c.category = ?")
             params.append(category.strip())
@@ -151,9 +157,9 @@ class ChannelsRepository:
             self._conn.execute(
                 f"""
                 INSERT INTO {TABLE_NAME} (
-                    code, name_zh, name_en, country, category, note, dps_channel_name,
+                    code, name_zh, name_en, country, category, delivery_method, note, dps_channel_name,
                     sort_order, is_active, created_time, updated_time
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     code,
@@ -161,6 +167,7 @@ class ChannelsRepository:
                     payload["name_en"],
                     payload["country"],
                     payload["category"],
+                    payload["delivery_method"] or "卡派/快递派",
                     payload["note"],
                     payload["dps_channel_name"],
                     payload["sort_order"],
@@ -177,6 +184,18 @@ class ChannelsRepository:
 
     def update(self, code: str, data: dict[str, Any]) -> dict[str, Any]:
         old_code = code.strip()
+        if data and data.keys() <= {"delivery_method", "deliveryMethod"}:
+            method = parse_delivery_method(data)
+            with self._database.lock, self._conn:
+                if method is not None:
+                    self._conn.execute(
+                        f"UPDATE {TABLE_NAME} SET delivery_method = ?, updated_time = ? WHERE code = ?",
+                        (method, now_str(), old_code),
+                    )
+                row = self.get_row(old_code)
+                if row is None:
+                    raise KeyError(old_code)
+                return row
         payload = self._normalize_payload(data, for_update=True, existing_code=old_code)
         new_code = payload["code"]
         if new_code != old_code:
@@ -191,7 +210,7 @@ class ChannelsRepository:
             cur = self._conn.execute(
                 f"""
                 UPDATE {TABLE_NAME} SET
-                    code = ?, name_zh = ?, name_en = ?, country = ?, category = ?, note = ?,
+                    code = ?, name_zh = ?, name_en = ?, country = ?, category = ?, delivery_method = COALESCE(?, delivery_method), note = ?,
                     dps_channel_name = ?,
                     sort_order = ?, is_active = ?, updated_time = ?
                 WHERE code = ?
@@ -202,6 +221,7 @@ class ChannelsRepository:
                     payload["name_en"],
                     payload["country"],
                     payload["category"],
+                    payload["delivery_method"],
                     payload["note"],
                     payload["dps_channel_name"],
                     payload["sort_order"],
@@ -249,9 +269,9 @@ class ChannelsRepository:
             self._conn.executemany(
                 f"""
                 INSERT INTO {TABLE_NAME} (
-                    code, name_zh, name_en, country, category, note, dps_channel_name,
+                    code, name_zh, name_en, country, category, note, dps_channel_name, delivery_method,
                     sort_order, is_active, created_time, updated_time
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, '卡派/快递派', ?, 1, ?, ?)
                 """,
                 [
                     (
@@ -331,6 +351,7 @@ class ChannelsRepository:
             "name_en": name_en,
             "country": country,
             "category": category,
+            "delivery_method": parse_delivery_method(data),
             "note": note,
             "dps_channel_name": dps_channel_name,
             "sort_order": sort_order,

@@ -14,6 +14,8 @@ export interface TrackingFreshnessCounts {
 }
 
 export interface TrackingFreshnessStats {
+  missingExpressNumber?: number
+  pendingTrackingRoute?: number
   internal: TrackingFreshnessCounts
   carrier: TrackingFreshnessCounts
   carrierAheadOfInternal: number

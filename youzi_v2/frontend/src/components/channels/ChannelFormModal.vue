@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { NButton, NForm, NFormItem, NInput, NInputNumber, NModal, NSelect, NSwitch } from 'naive-ui'
 import { computed, ref, watch } from 'vue'
-import type { Channel, ChannelPayload } from '@/api/channels'
+import { deliveryMethodOptions, type DeliveryMethod, type Channel, type ChannelPayload } from '@/api/channels'
 
 const props = defineProps<{
   show: boolean
@@ -21,6 +21,7 @@ const code = ref('')
 const nameZh = ref('')
 const nameEn = ref('')
 const country = ref<string | null>(null)
+const deliveryMethod = ref<DeliveryMethod>('卡派/快递派')
 const category = ref<string | null>(null)
 const note = ref('')
 const dpsChannelName = ref('')
@@ -43,6 +44,7 @@ watch(
       nameZh.value = props.row.nameZh
       nameEn.value = props.row.nameEn || props.row.code
       country.value = props.row.country || null
+      deliveryMethod.value = props.row.deliveryMethod ?? '卡派/快递派'
       category.value = props.row.category || null
       note.value = props.row.note || ''
       dpsChannelName.value = props.row.dpsChannelName || ''
@@ -53,6 +55,7 @@ watch(
       nameZh.value = props.row.nameZh
       nameEn.value = props.row.nameEn || ''
       country.value = props.row.country || null
+      deliveryMethod.value = props.row.deliveryMethod ?? '卡派/快递派'
       category.value = props.row.category || null
       note.value = props.row.note || ''
       dpsChannelName.value = props.row.dpsChannelName || ''
@@ -63,6 +66,7 @@ watch(
       nameZh.value = ''
       nameEn.value = ''
       country.value = null
+      deliveryMethod.value = '卡派/快递派'
       category.value = null
       note.value = ''
       dpsChannelName.value = ''
@@ -81,6 +85,7 @@ function handleSubmit() {
     nameZh: nameZh.value.trim(),
     nameEn: (nameEn.value.trim() || c),
     country: country.value?.trim() || '',
+    deliveryMethod: deliveryMethod.value,
     category: category.value?.trim() || '',
     note: note.value.trim(),
     dpsChannelName: dpsChannelName.value.trim(),
@@ -137,6 +142,9 @@ function handleSubmit() {
           />
         </NFormItem>
       </div>
+      <NFormItem label="尾端派送方式">
+        <NSelect v-model:value="deliveryMethod" :options="deliveryMethodOptions" />
+      </NFormItem>
       <NFormItem label="备注">
         <NInput v-model:value="note" type="textarea" :rows="2" placeholder="可选" />
       </NFormItem>

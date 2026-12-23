@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Header
+from pydantic import BaseModel, Field
 
 from ..context import *
 from .shipment_list_query import ShipmentListFilters
@@ -50,6 +51,72 @@ def shipment_route_add(body: ShipmentRouteAddIn):
                           body.estimatedDeliveryDate, body.nodeDesc, body.status)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
+
+class ExpressFillPreviewIn(BaseModel):
+    text: str = Field(min_length=1, max_length=10000)
+
+
+@router.post("/api/v1/shipment-routes/express-fill-preview")
+def express_fill_preview(body: ExpressFillPreviewIn):
+    from ..services.tracking_number_route import preview_fills
+    try:
+        return preview_fills(shipments_repo, body.text)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
+class MissingExpressNumberIn(BaseModel):
+    shipmentNo: str | None = None
+    trackingNumber: str = Field(min_length=5, max_length=80)
+
+
+@router.post("/api/v1/shipments/{item_id}/fill-express-number")
+def fill_express_number(item_id: str, body: MissingExpressNumberIn):
+    from ..services.tracking_number_route import parse_express_number
+    try:
+        number, express = parse_express_number(body.trackingNumber)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    with shipments_repo._database.lock:
+        row = shipments_repo.get_by_id(item_id)
+        if body.shipmentNo is not None and (not row or row["shipmentNo"] != body.shipmentNo):
+            raise HTTPException(409, "运单号已变化，请重新核对")
+        if not row or not row.get("missingExpressNumber") or not shipments_repo.set_tracking_number_if_empty(
+            row["shipmentNo"], number, express_code=express
+        ):
+            raise HTTPException(409, "运单状态或转单号已变化，请刷新后核对")
+    return {"updated": True}
+
+
+class TrackingRoutePreview(BaseModel):
+    ids: list[str] = Field(min_length=1, max_length=50)
+
+
+class TrackingRoutePublish(BaseModel):
+    previewText: str | None = Field(None, min_length=1, max_length=2000)
+    id: str
+    shipmentNo: str
+    text: str = Field(min_length=1, max_length=2000)
+    nodeTime: str | None = None
+
+
+@router.post("/api/v1/shipment-routes/tracking-preview")
+def tracking_route_preview(body: TrackingRoutePreview):
+    from ..services.tracking_number_route import preview
+    rows = [shipments_repo.get_by_id(i) for i in dict.fromkeys(body.ids)]
+    if not all(rows):
+        raise HTTPException(400, "部分运单已不存在，请刷新列表")
+    return [preview(shipments_repo._database, row) for row in rows]
+
+
+@router.post("/api/v1/shipment-routes/tracking-publish")
+def tracking_route_publish(body: TrackingRoutePublish):
+    from ..services.tracking_number_route import publish
+    try:
+        return publish(shipments_repo, LOGISTICS_CONFIG_PATH, body.id, body.shipmentNo, body.text, body.nodeTime, body.previewText)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
 
 _SHIPMENT_EXPORT_MAX = 10_000
 _SHIPMENT_PRODUCT_EXPORT_MAX = 100
@@ -104,7 +171,9 @@ def list_shipment_filter_options():
 @router.get("/api/v1/shipments/tracking-freshness-stats", response_model=TrackingFreshnessStats)
 def get_shipment_tracking_freshness_stats():
     """全库轨迹新鲜度：内部/承运商分别统计今日、三日内（含今日）、更早、无。"""
-    return TrackingFreshnessStats(**shipments_repo.tracking_freshness_stats())
+    from ..services.tracking_number_route import pending_ids
+    return TrackingFreshnessStats(pendingTrackingRoute=len(pending_ids(shipments_repo._database)),
+                                  **shipments_repo.tracking_freshness_stats())
 
 @router.post("/api/v1/shipments/exceptions/open")
 def open_shipment_exceptions(payload: ShipmentExceptionOpenIn):
@@ -157,6 +226,10 @@ def list_shipments(
         result = shipments_repo.list_rows(**filters, limit=limit, offset=offset)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    from ..services.tracking_number_route import preview
+    for row in result["items"]:
+        if row.get("trackingNumber") and row.get("statusCode") in ("2", "IN_TRANSIT"):
+            row["trackingRouteState"] = preview(shipments_repo._database, row)["status"]
     _apply_vip_flags(result.get("items") or [])
     return result
 
@@ -1307,8 +1380,6 @@ async def import_shipments_excel(file: UploadFile = File(...)):
         if upload_path.exists():
             upload_path.unlink(missing_ok=True)
 
-
-from pydantic import BaseModel, Field
 
 class BatchAmazonRefsIn(BaseModel):
     taskId: str = Field(default="", max_length=100, pattern=r"^[a-zA-Z0-9-]*$")

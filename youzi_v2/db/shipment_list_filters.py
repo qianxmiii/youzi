@@ -284,8 +284,10 @@ def append_has_ata(conditions: list[str]) -> None:
 
 def append_has_tracking_number(conditions: list[str]) -> None:
     """有转单号（快递派尾程单号）：主字段或子单表任一有值即命中。"""
-    conditions.append(
-        f"""(
+    conditions.append(HAS_TRACKING_NUMBER_SQL)
+
+
+HAS_TRACKING_NUMBER_SQL = f"""(
           s.tracking_number IS NOT NULL AND TRIM(s.tracking_number) != ''
           OR EXISTS (
             SELECT 1 FROM {TRACKING_NUMBERS_TABLE} stn
@@ -293,7 +295,29 @@ def append_has_tracking_number(conditions: list[str]) -> None:
               AND stn.tracking_number IS NOT NULL AND TRIM(stn.tracking_number) != ''
           )
         )"""
-    )
+
+MISSING_EXPRESS_NUMBER_SQL = f"""(
+    cc.delivery_method = '快递派'
+    AND s.status_code IN ('2', 'IN_TRANSIT')
+    AND COALESCE(s.route_status, '') <> 'TRACK_SIGNED'
+    AND TRIM(COALESCE(s.route_track_signed_time,'')) = ''
+    AND TRIM(COALESCE(s.delivered_time,'')) = ''
+    AND NOT {HAS_TRACKING_NUMBER_SQL}
+)"""
+
+# 有出库证据即到期。缺少出库节点时，以实际离港或后续节点兜底。
+EXPRESS_NUMBER_STATE_SQL = f"""CASE WHEN {MISSING_EXPRESS_NUMBER_SQL} THEN
+    CASE WHEN s.route_status IN ('WAREHOUSE_OUT','DEPARTED_POL','ARRIVED_POD',
+        'IMPORT_CUSTOMS_EXCEPTION','IMPORT_CUSTOMS_RELEASE','DEST_TRANSIT_WAREHOUSE',
+        'TRUCK_DISPATCH_APPOINTED','LAST_MILE_HANDOVER')
+        OR NULLIF(TRIM(s.atd),'') IS NOT NULL OR NULLIF(TRIM(s.ata),'') IS NOT NULL
+        OR NULLIF(TRIM(s.route_arrived_pod_time),'') IS NOT NULL
+        OR NULLIF(TRIM(s.route_dest_transit_warehouse_time),'') IS NOT NULL
+        OR NULLIF(TRIM(s.route_last_mile_handover_time),'') IS NOT NULL
+        OR EXISTS (SELECT 1 FROM internal_tracking_logs t WHERE t.shipment_no = s.shipment_no
+                   AND t.dps_status IN ('203','301','306','402','403','502','509','510'))
+    THEN 'overdue' ELSE 'pending' END
+END"""
 
 
 def append_delivery_risk(

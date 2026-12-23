@@ -51,6 +51,8 @@ export interface ShipmentFilterQueryInput {
   filterNoTracking: boolean
   filterNoZipcode: boolean
   filterMissingAmazonRefs: boolean
+  filterMissingExpressNumber?: boolean
+  filterPendingTrackingRoute?: boolean
   filterHasTrackingNumber: boolean
   filterException: string | null
   filterPaymentStatus: string | null
@@ -148,6 +150,8 @@ export function buildShipmentFilterQuery(input: ShipmentFilterQueryInput): ListS
         : staleDays,
     noZipcode: input.filterNoZipcode || undefined,
     missingAmazonRefs: input.filterMissingAmazonRefs || undefined,
+    missingExpressNumber: input.filterMissingExpressNumber || undefined,
+    pendingTrackingRoute: input.filterPendingTrackingRoute || undefined,
     hasTrackingNumber: input.filterHasTrackingNumber || undefined,
     groupId: input.filterGroupId || undefined,
     groupNo: input.filterGroupNo || undefined,
@@ -321,6 +325,8 @@ export function buildShipmentFilterSummaryTags(
   }
   if (input.filterNoCarrierTracking) tags.push({ key: 'filterNoCarrierTracking', label: '承运商无轨迹' })
   if (input.filterNoZipcode) tags.push({ key: 'filterNoZipcode', label: '无邮编' })
+  if (input.filterMissingExpressNumber) tags.push({ key: 'filterMissingExpressNumber', label: '缺转单号' })
+  if (input.filterPendingTrackingRoute) tags.push({ key: 'filterPendingTrackingRoute', label: '转单号待补录' })
   if (input.filterHasTrackingNumber) tags.push({ key: 'filterHasTrackingNumber', label: '有转单号' })
   if (input.filterStaleDays) tags.push({ key: 'filterStaleDays', label: `停滞 ≥ ${input.filterStaleDays} 天` })
   if (input.filterCarrierAheadOfInternal) tags.push({ key: 'filterCarrierAheadOfInternal', label: '承新于内' })

@@ -28,6 +28,7 @@ import { api } from '@/api/client'
 import ShipmentMarkManagerModal from '@/components/shipments/ShipmentMarkManagerModal.vue'
 import ShipmentRemarkModal from '@/components/shipments/ShipmentRemarkModal.vue'
 import ShipmentRouteAddModal from '@/components/shipments/ShipmentRouteAddModal.vue'
+import TrackingRouteModal from '@/components/shipments/TrackingRouteModal.vue'
 import ShipmentBatchRoutesModal from '@/components/shipments/ShipmentBatchRoutesModal.vue'
 import { claimRouteJump } from '@/utils/routeJump'
 import { formatGroupNoDisplay } from '@/utils/shipmentGroup'
@@ -85,6 +86,7 @@ import {
   syncShipmentsRouteStatusFromDps,
   syncTracking,
   unsubscribeShipment,
+  fillExpressNumber,
   updateShipment,
   type ShipmentFilterOptions,
 } from '@/api/shipments'
@@ -240,6 +242,10 @@ const remarkModalRows = ref<Shipment[]>([])
 const remarkModalBatch = ref(false)
 const routeAddShow = ref(false)
 const routeAddRows = ref<Shipment[]>([])
+const batchFillOpen = ref(false)
+const trackingRouteIds = ref<string[]>([])
+const filterMissingExpressNumber = ref(false)
+const filterPendingTrackingRoute = ref(false)
 const batchRouteRows = ref<Shipment[]>([])
 const routeAddAllowSelection = ref(false)
 function openRouteAdd(rows: Shipment[], allowSelection = false) {
@@ -708,9 +714,56 @@ function openLastMileTrackUrl(row: Shipment) {
   window.open(info.url, '_blank', 'noopener,noreferrer')
 }
 
+function openMissingExpressNumber(row: Shipment) {
+  const number = ref('')
+  const modal = dialog.create({
+    title: '填写转单号 · ' + row.shipmentNo,
+    content: () => h('div', { class: 'space-y-2' }, [
+      h(NInput, {
+        value: number.value, placeholder: '输入一个转单号', clearable: true,
+        onUpdateValue: (v: string) => { number.value = v },
+      }),
+      h('p', { class: 'text-xs text-zinc-500' }, '仅保存到 Youzi。需要客户查看时，请另行补录转单号路由。'),
+    ]),
+    positiveText: '保存到本地',
+    negativeText: '取消',
+    onPositiveClick: async () => {
+      if (!number.value.trim()) {
+        message.warning('请填写转单号')
+        return false
+      }
+      modal.loading = true
+      try {
+        await fillExpressNumber(row.id, number.value.trim(), row.shipmentNo)
+        message.success('已保存转单号')
+        checkedRowKeys.value = checkedRowKeys.value.filter(id => id !== row.id)
+        await Promise.all([loadList(), loadFreshnessStats()])
+        return true
+      } catch (e) {
+        message.error(apiErrorMessage(e, '转单号保存失败'))
+        return false
+      } finally {
+        modal.loading = false
+      }
+    },
+  })
+}
+
 function renderLastMileBadge(row: Shipment) {
+  if (!isPreportWorkspace.value && row.missingExpressNumber) {
+    const overdue = row.missingExpressNumber === 'overdue'
+    const color = overdue ? '#dc2626' : '#ca8a04'
+    const title = overdue ? '已装柜或已开船，点击补填转单号' : '快递派，装柜前需填写转单号，点击填写'
+    return h('button', {
+      type: 'button', class: 'last-mile-badge-btn', title, 'aria-label': title,
+      onClick: (e: MouseEvent) => { e.stopPropagation(); openMissingExpressNumber(row) },
+    }, [h('span', { class: 'inline-flex rounded border px-1 text-xs font-semibold', style: { color, borderColor: color, background: color + '12' } }, '缺')])
+  }
   const info = resolveLastMileTracking(row)
   if (!info) return null
+  const pending = row.trackingRouteState === 'ready'
+  const conflict = row.trackingRouteState === 'conflict'
+  const color = conflict ? '#dc2626' : pending ? '#d97706' : ''
   const badgeBtn = h(
     'button',
     {
@@ -722,7 +775,11 @@ function renderLastMileBadge(row: Shipment) {
         openLastMileTrackUrl(row)
       },
     },
-    [h(LastMileBadge, { interactive: Boolean(info.url) })],
+    [h(LastMileBadge, {
+      interactive: Boolean(info.url),
+      title: conflict ? '路由号码冲突' : pending ? '转单号待补录' : '',
+      style: color ? { color, borderColor: color, background: color + '12' } : undefined,
+    })],
   )
   return h(ShipmentTransferCopyPopover, { text: formatLastMileTooltip(info) }, {
     default: () => badgeBtn,
@@ -1001,6 +1058,8 @@ const filterQueryInput = computed((): ShipmentFilterQueryInput => ({
   filterNoTracking: filterNoInternalTracking.value,
   filterNoZipcode: filterNoZipcode.value,
   filterMissingAmazonRefs: filterMissingAmazonRefs.value,
+  filterMissingExpressNumber: !isPreportWorkspace.value && filterMissingExpressNumber.value,
+  filterPendingTrackingRoute: filterPendingTrackingRoute.value,
   filterHasTrackingNumber: filterHasTrackingNumber.value,
   filterException: filterException.value,
   filterPaymentStatus: filterPaymentStatus.value,
@@ -1032,7 +1091,7 @@ const schemeState = reactive({
   filterOriginWarehouseCode, filterAddressKeyword, filterVesselVoyage, filterVipOnly,
   filterFclOnly, filterNoInternalTracking, filterNoCarrierTracking, filterCarrierAheadOfInternal,
   filterPendingTrackingTimeReview, filterStaleDays, filterNoZipcode, filterMissingAmazonRefs,
-  filterHasTrackingNumber, filterException, filterPaymentStatus, filterHasException,
+  filterMissingExpressNumber, filterPendingTrackingRoute, filterHasTrackingNumber, filterException, filterPaymentStatus, filterHasException,
   filterGroupId, filterGroupNo, filterRuleType, filterHasGroup, missingEtd, missingAtd,
   missingEta, missingAta, missingExpectedDelivery, missingDelivered, missingRouteStatus,
   notDelivered, hasAta, deliveryRisk, advancedTimes,
@@ -1208,6 +1267,16 @@ async function loadList() {
 }
 
 /** 下拉/勾选筛选变更：回到第 1 页并立即刷新 */
+function onNumberFilterChange(missing: boolean, checked: boolean) {
+  if (checked && missing) {
+    filterHasTrackingNumber.value = false
+    filterPendingTrackingRoute.value = false
+  } else if (checked) {
+    filterMissingExpressNumber.value = false
+  }
+  onFiltersChanged()
+}
+
 function onFiltersChanged() {
   if (applyingScheme) return
   page.value = 1
@@ -1819,6 +1888,8 @@ function resetFilterValues() {
   filterMissingAmazonRefs.value = false
   filterStaleDays.value = null
   filterNoZipcode.value = false
+  filterMissingExpressNumber.value = false
+  filterPendingTrackingRoute.value = false
   filterHasTrackingNumber.value = false
   filterGroupId.value = null
   filterGroupNo.value = null
@@ -1945,6 +2016,12 @@ function removeFilterTag(key: string) {
       break
     case 'filterNoZipcode':
       filterNoZipcode.value = false
+      break
+    case 'filterMissingExpressNumber':
+      filterMissingExpressNumber.value = false
+      break
+    case 'filterPendingTrackingRoute':
+      filterPendingTrackingRoute.value = false
       break
     case 'filterHasTrackingNumber':
       filterHasTrackingNumber.value = false
@@ -3701,6 +3778,7 @@ useWorkspaceRefresh(() => {
             更新未签收明细
           </NButton>
         </template>
+        <NButton v-if="!isPreportWorkspace" size="small" type="primary" secondary @click="batchFillOpen = true">批量填写转单号</NButton>
         <NButton type="primary" size="small" @click="openCreate">新增运单</NButton>
         <NButton size="small" :loading="importing" @click="triggerImport">导入运单</NButton>
         <NButtonGroup size="small">
@@ -3790,9 +3868,18 @@ useWorkspaceRefresh(() => {
               size="small"
               class="shrink-0"
               title="有转单号（快递派）"
-              @update:checked="onFiltersChanged"
+              @update:checked="v => onNumberFilterChange(false, v)"
             >
               快递派
+            </NCheckbox>
+            <NCheckbox v-if="!isPreportWorkspace" v-model:checked="filterMissingExpressNumber"
+              size="small" title="仅统计渠道确定为快递派且缺少转单号的在途运单，黄色待填写，红色已到期"
+              @update:checked="v => onNumberFilterChange(true, v)">
+              缺转单号 {{ freshnessStats?.missingExpressNumber ?? '' }}
+            </NCheckbox>
+            <NCheckbox v-if="!isPreportWorkspace" v-model:checked="filterPendingTrackingRoute"
+              size="small" title="全局在途数量，包含待补录（橙色）和号码冲突（红色）" @update:checked="v => onNumberFilterChange(false, v)">
+              转单号待补录 {{ freshnessStats?.pendingTrackingRoute ?? "" }}
             </NCheckbox>
             <NCheckbox
               v-model:checked="filterFclOnly"
@@ -4034,6 +4121,9 @@ useWorkspaceRefresh(() => {
         <NButton size="small" :disabled="!selectedRows.length" @click="batchRouteRows = [...selectedRows]">
           批量路由
         </NButton>
+        <NButton v-if="!isPreportWorkspace" size="small" type="primary" secondary
+          :disabled="!selectedRows.length || selectedRows.length > 50" title="预览并补录 1 至 50 票转单号"
+          @click="trackingRouteIds = selectedRows.map(row => row.id)">补录转单号</NButton>
         <NButton
           size="small"
           :loading="syncingDps"
@@ -4174,6 +4264,10 @@ useWorkspaceRefresh(() => {
       @close="routeAddShow = false"
       @updated="loadList"
     />
+    <TrackingRouteModal v-if="batchFillOpen" fill :ids="[]" @close="batchFillOpen = false"
+      @updated="loadList(); loadFreshnessStats()" />
+    <TrackingRouteModal v-if="trackingRouteIds.length" :ids="trackingRouteIds"
+      @close="trackingRouteIds = []" @updated="loadList(); loadFreshnessStats()" />
     <ShipmentBatchRoutesModal
       v-if="batchRouteRows.length"
       :shipments="batchRouteRows"

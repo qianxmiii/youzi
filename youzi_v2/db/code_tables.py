@@ -88,10 +88,22 @@ CREATE TABLE IF NOT EXISTS {table} (
 """
 
 
+def delivery_method(data: dict) -> str | None:
+    value = data.get("delivery_method", data.get("deliveryMethod"))
+    if value is None:
+        return None
+    if value == "都可能":
+        return "卡派/快递派"
+    if value not in ("卡派", "快递派", "卡派/快递派"):
+        raise ValueError("尾端派送方式仅支持卡派、快递派或「卡派/快递派」")
+    return value
+
+
 def _migrate_channel_codes(conn: sqlite3.Connection) -> None:
     cols = {row[1] for row in conn.execute("PRAGMA table_info(channel_codes)").fetchall()}
     for col, ddl in (
         ("country", "ALTER TABLE channel_codes ADD COLUMN country TEXT NOT NULL DEFAULT ''"),
+        ("delivery_method", "ALTER TABLE channel_codes ADD COLUMN delivery_method TEXT NOT NULL DEFAULT '卡派/快递派'"),
         ("category", "ALTER TABLE channel_codes ADD COLUMN category TEXT NOT NULL DEFAULT ''"),
         ("note", "ALTER TABLE channel_codes ADD COLUMN note TEXT NOT NULL DEFAULT ''"),
         (
@@ -101,6 +113,7 @@ def _migrate_channel_codes(conn: sqlite3.Connection) -> None:
     ):
         if col not in cols:
             conn.execute(ddl)
+    conn.execute("UPDATE channel_codes SET delivery_method = '卡派/快递派' WHERE delivery_method = '都可能'")
 
 
 def _migrate_carrier_codes(conn: sqlite3.Connection) -> None:
@@ -161,9 +174,9 @@ def _seed_channel_codes(conn: sqlite3.Connection) -> None:
     conn.executemany(
         """
         INSERT INTO channel_codes (
-            code, name_zh, name_en, country, category, note, dps_channel_name,
+            code, name_zh, name_en, country, category, note, dps_channel_name, delivery_method,
             sort_order, is_active, created_time, updated_time
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, '卡派/快递派', ?, 1, ?, ?)
         """,
         [
             (

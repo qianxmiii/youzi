@@ -272,7 +272,9 @@ function saveCalculationHistory() {
     const isDuplicate = history.some(record => 
         record.data.totalQuantity === currentData.totalQuantity &&
         record.data.totalWeight === currentData.totalWeight &&
-        record.data.totalVolume === currentData.totalVolume
+        record.data.totalVolume === currentData.totalVolume &&
+        record.data.billingWeight === currentData.billingWeight &&
+        JSON.stringify(record.data.boxData) === JSON.stringify(currentData.boxData)
     );
     
     if (!isDuplicate) {
@@ -325,22 +327,8 @@ function getCurrentCalculationData() {
  * 获取箱规表格数据
  */
 function getBoxTableData() {
-    const rows = document.querySelectorAll('#box-table tr.input-row');
-    const boxData = [];
-    
-    rows.forEach(row => {
-        const length = parseFloat(row.querySelector('.length')?.value || '0');
-        const width = parseFloat(row.querySelector('.width')?.value || '0');
-        const height = parseFloat(row.querySelector('.height')?.value || '0');
-        const weight = parseFloat(row.querySelector('.weight')?.value || '0');
-        const quantity = parseInt(row.querySelector('.quantity')?.value || '0');
-        
-        if (length > 0 && width > 0 && height > 0 && weight > 0 && quantity > 0) {
-            boxData.push({ length, width, height, weight, quantity });
-        }
-    });
-    
-    return boxData;
+    const {boxes, error} = validateBoxes(document.querySelectorAll('#box-table tr.input-row'));
+    return error ? [] : boxes;
 }
 
 /**
@@ -350,7 +338,11 @@ function isValidCalculation(data) {
     return data.totalQuantity > 0 && 
            data.totalWeight > 0 && 
            data.totalVolume > 0 &&
-           data.boxData.length > 0;
+           data.boxData.length > 0 &&
+           data.boxData.reduce((sum, b) => sum + b.quantity, 0) === data.totalQuantity &&
+           data.boxData.reduce((sum, b) => sum.add(new Decimal(b.length).mul(b.width).mul(b.height)
+               .mul(b.quantity).div(1000000).toDecimalPlaces(2, Decimal.ROUND_UP)), new Decimal(0)).eq(data.totalVolume) &&
+           data.boxData.reduce((sum, b) => sum.add(new Decimal(b.weight).mul(b.quantity)), new Decimal(0)).ceil().eq(data.totalWeight);
 }
 
 /**
@@ -437,84 +429,28 @@ function loadCalculationFromHistory(historyId) {
         return;
     }
     
-    // 加载箱规数据
-    loadBoxDataFromHistory(record.data.boxData);
-    
-    // 更新汇总信息
-    updateSummaryFromHistory(record.data);
-    
+    const boxes = record.data?.boxData;
+    if (!Array.isArray(boxes) || !boxes.length || boxes.some(box =>
+        !Number.isSafeInteger(box?.quantity) || box.quantity <= 0 ||
+        ![box.length, box.width, box.height, box.weight].every(value => Number.isFinite(value) && value > 0))) {
+        showToast('历史箱规明细无效，未覆盖当前输入', 'warning');
+        return;
+    }
+    document.getElementById('dimension-input').value = '';
+    document.getElementById('box-excel-paste').value = '';
+    renderAllBoxSpecsIntoTable(boxes, true);
+    const current = getCurrentCalculationData();
+    const changed = ['totalQuantity','totalWeight','totalVolume','billingWeight'].some(key => current[key] !== record.data[key]);
+
     // 高亮选中的历史记录
     highlightSelectedHistory(historyId);
     
     // 显示加载成功提示
-    showToast('已加载历史记录', 'success');
+    showToast(changed ? '原汇总与当前明细计算不一致，已按明细重算' : '已加载历史记录', changed ? 'warning' : 'success');
     
     // 自动展开历史记录区域
     const historyCollapse = new bootstrap.Collapse(document.getElementById('historyCollapse'));
     historyCollapse.show();
-}
-
-/**
- * 加载箱规数据到表格
- */
-function loadBoxDataFromHistory(boxData) {
-    const tableBody = document.getElementById('box-table');
-    if (!tableBody) return;
-    
-    // 清空现有行（保留第一行）
-    const existingRows = tableBody.querySelectorAll('tr.input-row');
-    for (let i = 1; i < existingRows.length; i++) {
-        existingRows[i].remove();
-    }
-    
-    // 加载数据到第一行
-    if (boxData.length > 0) {
-        const firstRow = tableBody.querySelector('tr.input-row');
-        const firstBox = boxData[0];
-        
-        firstRow.querySelector('.length').value = firstBox.length;
-        firstRow.querySelector('.width').value = firstBox.width;
-        firstRow.querySelector('.height').value = firstBox.height;
-        firstRow.querySelector('.weight').value = firstBox.weight;
-        firstRow.querySelector('.quantity').value = firstBox.quantity;
-        
-        // 添加额外的行
-        for (let i = 1; i < boxData.length; i++) {
-            addRow();
-            const newRow = tableBody.querySelector(`tr.input-row:nth-child(${i + 1})`);
-            const box = boxData[i];
-            
-            newRow.querySelector('.length').value = box.length;
-            newRow.querySelector('.width').value = box.width;
-            newRow.querySelector('.height').value = box.height;
-            newRow.querySelector('.weight').value = box.weight;
-            newRow.querySelector('.quantity').value = box.quantity;
-        }
-        
-        // 重新计算
-        calculate();
-    }
-}
-
-/**
- * 更新汇总信息
- */
-function updateSummaryFromHistory(data) {
-    const elements = {
-        'total-quantity': data.totalQuantity,
-        'total-volume': data.totalVolume.toFixed(2),
-        'total-weight': data.totalWeight,
-        'total-dimension-weight': data.totalDimensionWeight,
-        'billing-weight': data.billingWeight,
-        'volume-ratio': data.volumeRatio.toFixed(2)
-    };
-    
-    Object.entries(elements).forEach(([id, value]) => {
-        const element = document.getElementById(id);
-        if (element) {
-            element.textContent = value;
-        }
-    });
 }
 
 // === 快递派查价（expressPricing 顶层仅一组价目，如「渠道」） ===

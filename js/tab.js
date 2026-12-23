@@ -615,6 +615,9 @@ function initQuickReplyCategories() {
 // 加载分类下的回复
 function loadQuickReplies(selectedCategory) {
     const replySelect = document.getElementById("quick-reply-select");
+    document.getElementById('quick-reply-search').value = '';
+    document.getElementById('quick-reply-dropdown').style.display = 'none';
+    resetReply();
     replySelect.innerHTML = '<option value="">请选择回复</option>'; // 清空默认选项
 
     // 更新分类按钮的选中状态
@@ -659,7 +662,21 @@ function loadQuickReplies(selectedCategory) {
 }
 
 //过滤回复内容
+function resetReply() {
+    document.getElementById('quick-reply-select').value = '';
+    for (const id of ['chinese-message', 'english-message']) {
+        const field = document.getElementById(id);
+        field.value = '';
+        const button = document.querySelector('#quickReplyTab button[onclick*="' + id + '"]');
+        button.disabled = true;
+        button.innerHTML = '<i class="bi bi-clipboard"></i> ' + (id === 'chinese-message' ? '复制' : 'Copy');
+        button.classList.remove('btn-success');
+        button.classList.add('btn-outline-success');
+    }
+}
+
 function filterQuickReplies() {
+    resetReply();
     const searchInput = document.getElementById("quick-reply-search").value.trim().toLowerCase();
     const dropdownList = document.getElementById("quick-reply-dropdown");
     dropdownList.innerHTML = ''; // 清空下拉列表
@@ -701,6 +718,12 @@ function filterQuickReplies() {
 
 // 选择回复
 function selectQuickReply(chinese, english) {
+    const select = document.getElementById('quick-reply-select');
+    if (!Array.from(select.options).some(o => o.value === chinese)) {
+        loadQuickReplies('全部');
+    }
+    select.value = chinese;
+    document.querySelectorAll('#quickReplyTab button[onclick^="copyQuickReply"]').forEach(b => b.disabled = false);
     // 更新中文和英文消息
     document.getElementById("chinese-message").value = chinese;
     document.getElementById("english-message").value = english;
@@ -714,22 +737,20 @@ function insertQuickReply() {
     const replySelect = document.getElementById("quick-reply-select");
     const selectedOption = replySelect.selectedOptions[0];
 
-    if (selectedOption && selectedOption.value) {
-        // 更新中文和英文消息
-        document.getElementById("chinese-message").value = selectedOption.value;
-        document.getElementById("english-message").value = selectedOption.getAttribute("data-en");
-    } else {
-        // 清空消息
-        document.getElementById("chinese-message").value = "";
-        document.getElementById("english-message").value = "";
-    }
+    document.getElementById('quick-reply-search').value = '';
+    if (selectedOption?.value) selectQuickReply(selectedOption.value, selectedOption.dataset.en);
+    else resetReply();
 }
 
 /* 复制快捷回复 */
 function copyQuickReply(textareaId, button) {
+    if (!document.getElementById(textareaId).value.trim() || button.disabled) return;
     const textarea = document.getElementById(textareaId);
     textarea.select();
-    document.execCommand("copy");
+    if (!document.execCommand("copy")) {
+        showToast('复制失败，请手动复制', 'warning');
+        return;
+    }
 
     // 更新按钮状态
     button.innerHTML = '<i class="bi bi-clipboard-check"></i> ' + (textareaId === "chinese-message" ? "已复制" : "Copied");
@@ -821,7 +842,10 @@ function hideCopyTooltip(button) {
 
 // 识别地址、箱数、重量、体积信息
 function parseCalTabCargoInfo() {
-    const input = document.getElementById("cargo-input").value.trim();
+    const field = document.getElementById('cargo-input');
+    const invalid = invalidCargoText(field.value);
+    field.classList.toggle('is-invalid', invalid);
+    const input = invalid ? '' : field.value.trim();
     // 使用正则表达式解析箱数、重量、体积、尺寸
     const volumeRegex = /([\d.]+)\s*(cbm|方)/i;
     const weightRegex = /([\d.]+)\s*(kg|kgs|lb|lbs|磅)/i;
@@ -945,6 +969,7 @@ function onProductChange() {
         // 没选产品时清空
         document.getElementById('t_tax-rate').value = "";
         document.getElementById('product-hscode').value = "";
+        calculateCostDDU();
     }
 }
 
@@ -987,6 +1012,12 @@ function calculateCostDDU() {
     const taxRate = new Decimal(parseFloat(document.getElementById('t_tax-rate').value) || 0);
     const deliveryFeeUSD = new Decimal(parseFloat(document.getElementById('t_delivery-fee-usd').value) || 0);
 
+    const formula = document.getElementById('tax-formula');
+    if (!weight.gt(0) || !volume.gt(0) || !weight.isFinite() || !volume.isFinite()) {
+        formula.textContent = '实重和体积须大于 0';
+        document.querySelectorAll('#DDUTable td span[id^="t_"]').forEach(el => el.textContent = '—');
+        return;
+    }
     // 计算计费方
     const weightRatio = document.getElementById('weight-ratio-select').value;
     let chargeVolume;
@@ -1027,7 +1058,11 @@ function calculateCostDDU() {
     document.getElementById('t_freight-forwarding-cost').textContent = forwardingCost.toDecimalPlaces(2, Decimal.ROUND_UP);
 
     // 计算税金 关税加征20%
-    const taxAmount = goodsValue.mul(taxRate.plus(20).dividedBy(100).mul(volume).mul(cost_exchange_rate));
+    const effectiveRate = taxRate.plus(20);
+    const taxAmount = goodsValue.mul(effectiveRate.dividedBy(100).mul(chargeVolume).mul(cost_exchange_rate));
+    formula.textContent = '税金 = ' + goodsValue + ' USD/计费方 × ' +
+        chargeVolume + ' 计费方 × ' + effectiveRate + '% × 汇率 ' + cost_exchange_rate +
+        ' · 公斤单价按计费重 ' + chargeWeight + ' kg 计算';
     document.getElementById('t_tax-amount').textContent = taxAmount.toDecimalPlaces(0, Decimal.ROUND_UP);
 
     // 计算派送费 (RMB)
@@ -1076,6 +1111,10 @@ function calculateCostDDPRow(rowIndex) {
         const quantity = parseFloat(quantityEl ? quantityEl.value : 0) || 0;
         const weight = new Decimal(parseFloat(weightEl.value) || 0);
         const volume = new Decimal(parseFloat(volumeEl.value) || 0);
+        if (!weight.gt(0) || !volume.gt(0)) {
+            weightEl.closest('tr').querySelectorAll('span[id^="tp_"]').forEach(el => el.textContent = '—');
+            return;
+        }
         const pricePerKg = new Decimal(parseFloat(pricePerKgEl.value) || 0);
         const deliveryFeeUSD = new Decimal(parseFloat(deliveryFeeUSDEl.value) || 0);
         const deliveryFeeRMB = new Decimal(parseFloat(deliveryFeeRMBEl.value) || 0);
@@ -1340,7 +1379,8 @@ function initT4ChannelSelect() {
     const channelSel = document.getElementById('t4_channel');
     if (!channelSel || !window.data || !expressPricing) return;
     syncT4ChannelOptions();
-    channelSel.addEventListener('change', () => renderPriceTable());
+    channelSel.addEventListener('change', refreshExpressPrice);
+    document.getElementById('t4_region').addEventListener('change', refreshExpressPrice);
 }
 
 // 初始化成本计算 Tab 的按kg表价可选项（支持手输 + 下拉选择）
@@ -1441,9 +1481,27 @@ document.addEventListener('DOMContentLoaded', function () {
 });
 
 // 计算价格并突出显示对应的单元格
-function calculatePrice(region,channel,zipcode,weight) {
-    if (!zipcode || isNaN(weight) || weight <= 0) {
-        document.getElementById("t4_priceResult").innerHTML = "单价：请输入有效的邮编和重量";
+function refreshExpressPrice() {
+    const region = document.getElementById('t4_region').value;
+    const channel = document.getElementById('t4_channel').value;
+    const zipcode = document.getElementById('postcode').value.trim();
+    const weight = Number(document.getElementById('chargeWeight').value);
+    const result = document.getElementById('t4_priceResult');
+    document.getElementById('southTable').textContent = '华南 · ' + channel;
+    document.getElementById('eastTable').textContent = '华东 · ' + channel;
+    renderPriceTable();
+    if (!region || !channel) {
+        result.textContent = '单价：请选择发货区域和渠道';
+        return;
+    }
+    calculatePrice(region, channel, zipcode, weight);
+}
+
+function calculatePrice(region,channel,zipcode,weight,display = true) {
+    if (display) document.getElementById('t4_priceResult').textContent = '单价：当前价表未匹配';
+    if (!zipcode || !Number.isFinite(Number(weight)) || weight <= 0) {
+        if (!display) return;
+        document.getElementById("t4_priceResult").innerHTML = "单价：请在单地址报价填写邮编和有效计费重";
         return;
     }
     const carrier = typeof getExpressPricingRootKey === 'function' ? getExpressPricingRootKey() : '';
@@ -1462,10 +1520,10 @@ function calculatePrice(region,channel,zipcode,weight) {
             billingWeight: !isNaN(billingParsed) ? billingParsed : null
         });
         if (price != null) {
-            document.getElementById("t4_priceResult").innerHTML = `单价：$${price} / KG`;
+            if (!display) return price;
+            document.getElementById("t4_priceResult").textContent = '价表单价 ' + price + ' RMB/kg · ' + zipcode + ' · ' + weight + ' kg';
             // 高亮承运商表格对应单元格
             try {
-                renderPriceTable();
                 const effectiveBreaks = (typeof getEffectiveBreaks === 'function') ? getEffectiveBreaks(carrier, channel) : [];
                 const weightIndex = (typeof getWeightIndexByBreaks === 'function') ? getWeightIndexByBreaks(effectiveBreaks, weight) : 0;
                 const cfg = (typeof getCarrierCfg === 'function') ? getCarrierCfg(carrier) : null;
@@ -1481,13 +1539,13 @@ function calculatePrice(region,channel,zipcode,weight) {
 }
 
 // 高亮承运商动态表格的单元格（根据 zipLabel 行与 weightIdx 列）
-function highlightCarrierPriceCell(zipLabel, weightIdx) {
+function highlightCarrierPriceCell(zipLabel, weightIdx, region) {
     // 复用旧的清理逻辑，去除所有历史高亮
     if (typeof clearHighlightedCells === 'function') {
         try { clearHighlightedCells(); } catch(e) {}
     }
 
-    const tables = [document.getElementById('southChinaPriceTable'), document.getElementById('eastChinaPriceTable')];
+    const tables = [document.getElementById(region === '华南' ? 'southChinaPriceTable' : 'eastChinaPriceTable')];
     tables.forEach(tbl => {
         if (!tbl) return;
         const rows = tbl.querySelectorAll('tbody tr');
@@ -1815,11 +1873,11 @@ function calculateDateFromDays() {
     return;
   }
   
-  const baseDateObj = new Date(baseDate);
-  const days = parseInt(daysInput);
+  const baseDateObj = new Date(baseDate + 'T12:00:00');
+  const days = Number(daysInput);
   
-  if (isNaN(days)) {
-    resultElement.innerHTML = '请输入有效的天数';
+  if (!Number.isSafeInteger(days)) {
+    resultElement.innerHTML = '天数须为整数';
     resultElement.className = 'alert alert-danger';
     return;
   }
@@ -1827,6 +1885,11 @@ function calculateDateFromDays() {
   // 计算新日期
   const newDate = new Date(baseDateObj);
   newDate.setDate(baseDateObj.getDate() + days);
+  if (!Number.isFinite(newDate.getTime())) {
+    resultElement.className = 'alert alert-danger';
+    resultElement.textContent = '日期超出可计算范围';
+    return;
+  }
   
   // 格式化日期
   const formattedDate = newDate.toLocaleDateString('zh-CN', {
@@ -1915,8 +1978,11 @@ function clearDateCalc2() {
 }
 
 // 设为今天
+function localCalendarDate(date) {
+  return [date.getFullYear(), String(date.getMonth()+1).padStart(2,'0'), String(date.getDate()).padStart(2,'0')].join('-');
+}
 function setToday() {
-  const today = new Date().toISOString().split('T')[0];
+  const today = localCalendarDate(new Date());
   document.getElementById('baseDate').value = today;
   document.getElementById('startDate').value = today;
   calculateDateFromDays();
@@ -1927,7 +1993,7 @@ function setToday() {
 function setTomorrow() {
   const tomorrow = new Date();
   tomorrow.setDate(tomorrow.getDate() + 1);
-  const tomorrowStr = tomorrow.toISOString().split('T')[0];
+  const tomorrowStr = localCalendarDate(tomorrow);
   document.getElementById('baseDate').value = tomorrowStr;
   document.getElementById('endDate').value = tomorrowStr;
   calculateDateFromDays();
@@ -1938,7 +2004,7 @@ function setTomorrow() {
 function setYesterday() {
   const yesterday = new Date();
   yesterday.setDate(yesterday.getDate() - 1);
-  const yesterdayStr = yesterday.toISOString().split('T')[0];
+  const yesterdayStr = localCalendarDate(yesterday);
   document.getElementById('baseDate').value = yesterdayStr;
   document.getElementById('startDate').value = yesterdayStr;
   calculateDateFromDays();

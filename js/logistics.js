@@ -117,8 +117,54 @@ function applySingleWeightCellWarnings(cell, valueDecimal) {
 }
 
 // 计算箱规
+let historyTimer;
+let importedBoxes = null;
+let quoteSource = '';
+let importStale = false;
+let recognitionError = '';
+
+function validateBoxes(rows) {
+    const labels = {length:'长', width:'宽', height:'高', weight:'单箱实重', quantity:'箱数'};
+    const keys = Object.keys(labels);
+    const errors = [], boxes = [];
+    rows.forEach((row, index) => {
+        const cells = keys.map(key => row.querySelector('.' + key));
+        const active = cells.some(cell => cell.value !== '' || cell.validity?.badInput);
+        const box = {};
+        cells.forEach((cell, i) => {
+            const key = keys[i];
+            const value = Number(cell.value);
+            const invalid = active && (!Number.isFinite(value) || value <= 0 ||
+                (key === 'quantity' && !Number.isSafeInteger(value)));
+            cell.classList.toggle('is-invalid', invalid);
+            if (invalid) errors.push('第' + (index + 1) + '行' + labels[key] +
+                (key === 'quantity' ? '须为正整数' : '须大于 0'));
+            box[key] = value;
+        });
+        if (active) boxes.push(box);
+    });
+    return {boxes, error: errors.join('；')};
+}
+
 function calculate() {
     let rows = document.querySelectorAll('.input-row');
+    clearTimeout(historyTimer);
+    const {boxes, error} = validateBoxes(rows);
+    document.getElementById('box-error').textContent = error;
+    if (importedBoxes !== null && (error || importedBoxes !== JSON.stringify(boxes))) {
+        importStale = true;
+        updateQuote();
+    }
+    if (error || !boxes.length) {
+        rows.forEach(row => row.querySelectorAll('.result-cell').forEach(cell => cell.textContent = '—'));
+        for (const key of ['total-volume','total-weight','total-quantity','total-dimension-weight',
+            'billing-weight','volume-ratio','summary-chargeweight','summary-size','summary-desc']) {
+            document.getElementById(key).textContent = error ? '—' : '0';
+        }
+        document.getElementById('warningsToggle').style.display = 'none';
+        document.getElementById('box-warnings').value = '';
+        return false;
+    }
     let totalQuantity = new Decimal(0);
     let totalVolume = new Decimal(0);
     let totalWeight = new Decimal(0);
@@ -168,10 +214,11 @@ function calculate() {
             : new Decimal(0);
         // 只对海派/空派补足单箱最低重量，再按整票实重与材积重取大。
         // 原始实重、材积重不变，保底只作用于计费比较口径。
-        const minimumPerBox = hasCargo ? minWeight : 0;
+        const seaNeedsMinimum = weight.lt(12) && singleBoxVolume.lt(12 * volumeRatio);
+        const minimumPerBox = hasCargo && (deliveryMethod !== '海派' || seaNeedsMinimum) ? minWeight : 0;
         billingActualWeight = billingActualWeight.add(Decimal.max(weight, minimumPerBox).mul(quantity));
-        // 按体积单位累计材积计费口径，避免反复除以材积系数产生误差。
-        billingBoxVolume = billingBoxVolume.add(Decimal.max(singleBoxVolume, volumeRatio * minimumPerBox).mul(quantity));
+        // 海派仅实重补底，材积按整票实际体积计算。
+        billingBoxVolume = billingBoxVolume.add(Decimal.max(singleBoxVolume, deliveryMethod === '空派' ? volumeRatio * minimumPerBox : 0).mul(quantity));
         expressBillingVolume = expressBillingVolume.add(Decimal.max(rowWeight.mul(volumeRatio), rowBoxVolume));
         row.querySelector('.single-billing-weight').textContent = `${singleBillingWeight.toDecimalPlaces(3)} kg`;
 
@@ -324,15 +371,22 @@ function calculate() {
     }
     
     // 自动保存计算历史（延迟3秒保存，避免频繁保存）
-    setTimeout(() => {
+    historyTimer = setTimeout(() => {
         if (typeof saveCalculationHistory === 'function') {
             saveCalculationHistory();
         }
     }, 3000);
+    return true;
 }
 
 // 导入数据
 function importData() {
+    if (!calculate()) {
+        showToast(document.getElementById('box-error').textContent || '请先填写箱规', 'warning');
+        return;
+    }
+    setQuoteSource('来自箱规表');
+    importedBoxes = JSON.stringify(validateBoxes(document.querySelectorAll('.input-row')).boxes);
 
     let totalQuantity = parseInt(document.getElementById('total-quantity').innerText) || 0; //箱数
     let totalWeight = parseFloat(document.getElementById('total-weight').innerText) || 0; //实重
@@ -361,7 +415,42 @@ function importData() {
 }
 
 // 显示报价
+function setQuoteSource(source) {
+    importedBoxes = null;
+    quoteSource = source;
+    importStale = false;
+    recognitionError = '';
+    if (source !== '来自报价识别') document.getElementById('package-info-input').value = '';
+}
+
+function quoteError() {
+    if (recognitionError) return recognitionError;
+    if (importStale) return '箱规已变更，请重新导入';
+    for (const [id, label] of [['quantity','箱数'], ['weight','实重'], ['volume','体积']]) {
+        const n = Number(document.getElementById(id).value);
+        if (id === 'quantity' && (!Number.isSafeInteger(n) || n <= 0)) return '箱数须为正整数';
+        if (!Number.isFinite(n) || n <= 0) return label + '须大于 0';
+    }
+    return '';
+}
+
 function updateQuote() {
+    const error = quoteError();
+    const hint = document.getElementById('quote-source');
+    hint.textContent = error && quoteSource ? error : quoteSource;
+    hint.className = error ? 'text-danger' : 'text-muted';
+    document.getElementById('copy-quote-button').disabled = !!error;
+    if (error) {
+        for (const key of ['notes','chargeWeight','chargeCBM','volumeRatio','dimensionWeight',
+            'price_rmb','price_usd','total_profit_rmb','total_price_usd','total_price_rmb','unit_price','total_unit_price','profit_rate']) {
+            const output = document.getElementById(key);
+            if (output) output.value = '';
+        }
+        if (typeof clearHighlightedCells === 'function') clearHighlightedCells();
+        document.getElementById('profit_rate').value = '—';
+        document.getElementById('t4_priceResult').textContent = '单价：请先完成单地址报价输入';
+        return;
+    }
     if (typeof applySurchargeFeeDefaults === 'function') applySurchargeFeeDefaults();
 
     // 更新附加费输入展示与小计。
@@ -555,20 +644,22 @@ function updateQuote() {
     }
     document.getElementById("price_usd").value = priceUsd;
 
-    // 计算利率 = 1 - (成本 (RMB) / 报价 (RMB))
+    // 成本利润率 = 利润 / 成本
     let profitRateInput = document.getElementById('profit_rate');
-    if (!data.costRmb.equals(0) && !priceRmb.equals(0)) {
-        let profitRate = new Decimal(1).minus(data.costRmb.dividedBy(priceRmb));
-        profitRateInput.value = Math.ceil(profitRate * 100) + "%"; // 显示为百分比
+    profitRateInput.value = '—';
+    profitRateInput.style.color = '';
+    if (!data.costRmb.equals(0)) {
+        let profitRate = data.profitRmb.dividedBy(data.costRmb);
+        profitRateInput.value = profitRate.mul(100).ceil().toString() + "%"; // 显示为百分比
 
-        if (profitRate.lessThan(0.15)) {
+        if (profitRate.equals(0)) {
+            profitRateInput.style.color = '';
+        } else if (profitRate.lessThan(0.15)) {
             profitRateInput.style.color = '#ea4335';
         } else if (profitRate.lessThan(0.20)) {
             profitRateInput.style.color = '#fbbc05';
         } else if (profitRate.lessThan(0.25)) {
             profitRateInput.style.color = '#4285f4';
-        } else if (profitRate.equals(0)) {
-            profitRateInput.style.color = ''; // 恢复默认颜色
         } else {
             profitRateInput.style.color = '#34a853';
         }
@@ -755,7 +846,7 @@ function updateQuote() {
     if (!data.quoteType.includes("单价")) notes += ` * ${billingQuantity}${unitLabel} = ${quoteNumber(quotedAmount)} ${feeCurrency}`;
     notes += ` ${getTransitTime(data.country, data.channel, data.postcode, data.address)} ${customsFeeIsUSD ? "days" : "天"} ${MOQ}`;
     if (data.isMOQ && unitLabel === "kg") {
-        notes += customsFeeIsUSD ? ` Minimum billable weight: ${moqValue}kg` : ` 最低计费重量：${moqValue}kg`;
+        notes += customsFeeIsUSD ? ` MOQ is ${moqValue}kg` : ` 最低计费重量：${moqValue}kg`;
     }
     if (data.isMOQBox) notes += " " + formatMoqBoxTip(data.moqBoxInput, data.moqBoxUnit, data.quoteType);
     if (included.length) notes += `\n${customsFeeIsUSD ? "Includes: " + included.map(fee => englishNames[fee.key]).join(", ") : "已含：" + includedNames}`;
@@ -764,7 +855,7 @@ function updateQuote() {
             ? `\n${fee.detail.trim()}`
             : `\n${customsFeeIsUSD ? englishNames[fee.key] : fee.name}: ${quoteNumber(fee.amount)} ${feeCurrency}`;
     }
-    notes += `\n${customsFeeIsUSD ? "Total fee" : "总费用"}: ${quotedAmount.add(separateTotal).ceil().toString()} ${feeCurrency}`;
+    notes += `\n${customsFeeIsUSD ? "Total fee" : "总费用"}: ${quoteNumber(quotedAmount.add(separateTotal))} ${feeCurrency}`;
     if (data.quoteType === "通用-单价") {
         notes = `${data.address} ${data.isDDU ? "DDU" : "DDP"} ${data.channel}: ${quoteNumber(quotedUnit)} usd/kg ${getTransitTime(data.country, data.channel, data.postcode, data.address)} days`;
     }
@@ -823,13 +914,15 @@ function updateQuote() {
     // 将备注内容填入 textarea
     notes = notes.replace(/\bUSD\b/g, "usd");
     document.getElementById("notes").value = notes;
+    syncExpressPrice(data);
+
 
 }
 
 /**
  * 将合并后的箱规数组写入 #box-table 并触发 calculate（与 parseDimensions 第二步共用）
  */
-function renderAllBoxSpecsIntoTable(allBoxSpecs) {
+function renderAllBoxSpecsIntoTable(allBoxSpecs, preserveWeight = false) {
     const tableBody = document.getElementById("box-table");
     if (!tableBody) return;
 
@@ -885,7 +978,7 @@ function renderAllBoxSpecsIntoTable(allBoxSpecs) {
         currentRow.querySelector(".height").value =
             boxSpec.height === "" ? "" : boxSpec.height;
         currentRow.querySelector(".weight").value =
-            boxSpec.weight > 0 ? boxSpec.weight.toFixed(2) : "";
+            boxSpec.weight > 0 ? (preserveWeight ? boxSpec.weight : boxSpec.weight.toFixed(2)) : "";
         currentRow.querySelector(".quantity").value = boxSpec.quantity;
     });
 
@@ -896,8 +989,9 @@ function renderAllBoxSpecsIntoTable(allBoxSpecs) {
 function parseLooseDimensionTriple(str) {
     if (!str || typeof str !== "string") return null;
     const s = str.trim().replace(/\u00a0/g, " ").replace(/\s+/g, " ");
+    if (/[-−]/.test(s)) return null;
     const m = s.match(
-        /(\d+(?:[.,]\d+)?)\s*(?:cm\s*)?[*xX×хХ]\s*(\d+(?:[.,]\d+)?)\s*(?:cm\s*)?[*xX×хХ]\s*(\d+(?:[.,]\d+)?)/i
+        /^(\d+(?:[.,]\d+)?)\s*(?:cm\s*)?[*xX×хХ]\s*(\d+(?:[.,]\d+)?)\s*(?:cm\s*)?[*xX×хХ]\s*(\d+(?:[.,]\d+)?)/i
     );
     if (!m) return null;
     const a = parseFloat(m[1].replace(",", "."));
@@ -923,11 +1017,11 @@ function parseFiveNumberBoxRow(str) {
     const length = parseFloat(m[3].replace(",", "."));
     const width = parseFloat(m[4].replace(",", "."));
     const height = parseFloat(m[5].replace(",", "."));
-    if (![qty, weight, length, width, height].every((n) => Number.isFinite(n) && n > 0)) {
+    if (!Number.isSafeInteger(qty) || ![qty, weight, length, width, height].every((n) => Number.isFinite(n) && n > 0)) {
         return null;
     }
     return {
-        quantity: Math.floor(qty),
+        quantity: qty,
         weight,
         length,
         width,
@@ -943,7 +1037,7 @@ function parseLooseDecimal(raw) {
         .replace(/,/g, ".")
         .replace(/\s+/g, "");
     if (!s) return NaN;
-    const n = parseFloat(s);
+    const n = Number(s);
     return Number.isFinite(n) ? n : NaN;
 }
 
@@ -951,61 +1045,36 @@ function parseLooseDecimal(raw) {
  * Excel 复制出的 TSV：
  * 1) 三列：箱数 | 单箱毛重kg | 长x宽x高
  * 2) 五列：箱数 | 单箱毛重kg | 长 | 宽 | 高
- * 可含表头（首列非数字会跳过）
+ * 3) 七列：箱数 | 单箱毛重kg | 长 | x | 宽 | x | 高
+ * 支持常见表头与空格分列。整段校验通过后才填入，避免静默漏行。
  */
-function parseExcelTsvBoxPaste(raw) {
-    const text = (raw || "").trim();
-    const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    const out = [];
-
-    for (const line of lines) {
-        // 兼容纯空格 5 段：箱数 重量 长 宽 高
-        if (!line.includes("\t")) {
-            const plainFive = parseFiveNumberBoxRow(line);
-            if (plainFive) {
-                out.push(plainFive);
-            }
-            continue;
-        }
-        const cols = line.split("\t").map((c) => c.trim());
-        if (cols.length < 3) continue;
-
-        const qty = parseLooseDecimal(cols[0]);
-        if (!Number.isFinite(qty) || qty <= 0) continue;
-
-        let wCell = (cols[1] || "").replace(/(kg|kgs)$/i, "");
-        const weightNum = parseLooseDecimal(wCell);
-        const weight = Number.isFinite(weightNum) && weightNum >= 0 ? weightNum : 0;
-
-        let dims = null;
-
-        if (cols.length >= 5) {
-            const l = parseLooseDecimal(cols[2]);
-            const w = parseLooseDecimal(cols[3]);
-            const h = parseLooseDecimal(cols[4]);
-            if ([l, w, h].every((n) => Number.isFinite(n) && n > 0)) {
-                dims = { length: l, width: w, height: h };
-            }
-        }
-
-        if (!dims) {
-            const dimStr = cols[2] || "";
-            dims = parseLooseDimensionTriple(dimStr);
-        }
-        if (!dims) continue;
-
-        out.push({
-            length: dims.length,
-            width: dims.width,
-            height: dims.height,
-            weight,
-            quantity: Math.floor(qty),
-        });
+function parseExcelTsvBoxPaste(raw, onError) {
+    const rows = [];
+    const lines = (raw || '').trim().split(/\r?\n/);
+    for (const [index, rawLine] of lines.entries()) {
+        const line = rawLine.trim();
+        if (!line || (index === 0 && /^(箱数|数量|件数|qty|quantity|ctns?|cartons?|boxes)(?:\s|[（(]|$)/i.test(line))) continue;
+        const fail = message => {
+            onError?.('第' + (index + 1) + '行：' + message);
+            return null;
+        };
+        const fields = line.includes('\t') ? line.split('\t').map(value => value.trim()) :
+            (line.match(/^(\S+)\s+(\S+)\s+(.+)$/) || []).slice(1);
+        if (fields.length < 3) return fail('请按箱数、单箱重量、尺寸分列');
+        const quantity = parseLooseDecimal(fields[0]);
+        const weight = parseLooseDecimal(fields[1].replace(/kgs?$/i, ''));
+        if (!Number.isSafeInteger(quantity) || quantity <= 0) return fail('箱数须为正整数');
+        if (!(weight > 0)) return fail('单箱实重须大于 0');
+        const five = fields.length >= 5 ? fields.slice(2,5) : fields[2].split(/\s+/);
+        const dims = five.length === 3 && five.every(value => parseLooseDecimal(value) > 0)
+            ? {length:parseLooseDecimal(five[0]),width:parseLooseDecimal(five[1]),height:parseLooseDecimal(five[2])}
+            : parseLooseDimensionTriple(fields.slice(2, 7).join(' '));
+        if (!dims) return fail('长、宽、高均须大于 0，请检查尺寸格式');
+        rows.push({...dims, weight, quantity});
     }
-    return out.length ? out : null;
+    return rows.length ? rows : null;
 }
 
-/** 与 parseDimensions 内相同的「相同箱规合并箱数」逻辑 */
 function mergeBoxSpecRows(rows) {
     const boxSpecMap = new Map();
     const boxesWithoutQuantity = [];
@@ -1057,11 +1126,12 @@ function parseExcelBoxPasteFromTextarea() {
         if (typeof showToast === "function") showToast("请先粘贴 Excel 内容", "warning");
         return;
     }
-    const rows = parseExcelTsvBoxPaste(raw);
+    let reason = '';
+    const rows = parseExcelTsvBoxPaste(raw, message => { reason = message; });
     if (!rows) {
         if (typeof showToast === "function") {
             showToast(
-                "未能识别：支持三列（箱数/单箱kg/长x宽x高）或五列（箱数/单箱kg/长/宽/高），首列须为数字",
+                reason || "未能识别：支持三列（箱数/单箱kg/长x宽x高）或五列（箱数/单箱kg/长/宽/高），首列须为数字",
                 "error"
             );
         }
@@ -1073,11 +1143,22 @@ function parseExcelBoxPasteFromTextarea() {
     }
 }
 
+// 不能让后续的无符号匹配把负值或小数箱数截取为正整数。
+function invalidCargoText(input) {
+    return /[-−]\s*(?:\d|\.\d)/.test(input) ||
+        /\d+\.\d*[1-9]\d*\s*x?\s*(?:ctns?|箱|件|box|carton|pal|托)/i.test(input);
+}
+
 // 识别箱规信息
 function parseDimensions() {
     // 获取输入的文本
     const input = document.getElementById("dimension-input").value.trim();
 
+    if (invalidCargoText(input)) {
+        renderAllBoxSpecsIntoTable([]);
+        document.getElementById('box-error').textContent = '重量和尺寸须大于 0，箱数须为正整数';
+        return;
+    }
     // 若在单行框里直接粘贴了 Excel 三列表格（含制表符），走表格解析
     if (input.includes("\t")) {
         const tsvRows = parseExcelTsvBoxPaste(input);
@@ -1095,7 +1176,7 @@ function parseDimensions() {
     const rows = input.split(/\||== LCL Load Item|== Air Load Item/).map(row => row.trim()).filter(row => row); // 过滤掉空字符串
 
     // 用于存储解析后的箱规数据
-    const parsedBoxes = [];
+    const invalidLines = [];
     // 用于存储和合并相同箱规的 Map（只合并有箱数的）
     // 键：长-宽-高-重量（用于识别相同箱规）
     // 值：{ length, width, height, weight, quantity }
@@ -1183,9 +1264,15 @@ function parseDimensions() {
 
         // 提取箱数（支持带.00的格式，虽然已经预处理去掉）
         const quantityMatch = row.match(quantityRegex);
-        const quantity = quantityMatch ? Math.floor(parseFloat(quantityMatch[1])) : 0;
+        const quantity = quantityMatch ? Number(quantityMatch[1]) : 0;
 
         // 标准化尺寸（向上取整到整数）
+        if ((dimensionMatch && !(length > 0 && width > 0 && height > 0)) ||
+            (weightMatch && !(weight > 0)) || (quantityMatch && (!Number.isSafeInteger(quantity) || quantity <= 0)) ||
+            (!dimensionMatch && !weightMatch)) {
+            invalidLines.push(index + 1);
+            return;
+        }
         const normalizedLength = Math.ceil(length);
         const normalizedWidth = Math.ceil(width);
         const normalizedHeight = Math.ceil(height);
@@ -1251,6 +1338,11 @@ function parseDimensions() {
     });
 
     const mergedBoxSpecs = Array.from(boxSpecMap.values());
+    if (invalidLines.length) {
+        renderAllBoxSpecsIntoTable([]);
+        document.getElementById('box-error').textContent = '第' + invalidLines.join('、') + '行：请检查尺寸、重量和箱数';
+        return;
+    }
     const allBoxSpecs = [...mergedBoxSpecs, ...boxesWithoutQuantity];
     renderAllBoxSpecsIntoTable(allBoxSpecs);
 }
@@ -1290,11 +1382,16 @@ function adjustDimensions(increment) {
 
 // 识别地址、箱数、重量、体积信息
 function parsePackageInfo() {
+    setQuoteSource('来自报价识别');
     const input = document.getElementById("package-info-input").value.trim();
+    if (invalidCargoText(input)) {
+        recognitionError = '重量和尺寸须大于 0，箱数须为正整数';
+        return updateQuote();
+    }
     // 使用正则表达式解析箱数、重量、体积、尺寸
     const volumeRegex = /([\d.]+)\s*(cbm|方)/i;
     const weightRegex = /([\d.]+)\s*(kg|kgs|lb|lbs|磅)/i;
-    const quantityRegex = /(\d+)\s*(X|\s*)\s*(BOX|BOXES|Boxs|CARTON|CARTONS|ctn|ctns|件|箱|pal|pallets|托)/i;
+    const quantityRegex = /(\d+(?:\.\d+)?)\s*(X|\s*)\s*(BOX|BOXES|Boxs|CARTON|CARTONS|ctn|ctns|件|箱|pal|pallets|托)/i;
     // 尺寸识别正则表达式，支持各种分隔符和单位
     const dimensionRegex = /(\d+(?:\.\d+)?)\s*[*xX×хХ]\s*(\d+(?:\.\d+)?)\s*[*xX×хХ]\s*(\d+(?:\.\d+)?)\s*(cm|mm|MM|m|M|米|inch|in|英寸)?/i;
     // 前缀支持带To
@@ -1303,7 +1400,7 @@ function parsePackageInfo() {
 
     // 提取箱数
     const quantityMatch = input.match(quantityRegex);
-    let quantity = quantityMatch ? parseInt(quantityMatch[1]) : 0;
+    let quantity = quantityMatch ? Number(quantityMatch[1]) : 0;
 
     // 提取方数
     const volumeMatch = input.match(volumeRegex);
@@ -1356,7 +1453,9 @@ function parsePackageInfo() {
         }
     }
 
-    // 识别地址代码
+    if (dimensionMatch && !(length > 0 && width > 0 && height > 0)) {
+        recognitionError = '长、宽、高均须大于 0';
+    }
     // 识别地址代码（适配新版 addressByCountry 结构）
     const addressMatch = input.match(addressRegex);
     if (addressMatch) {
@@ -1555,34 +1654,29 @@ function formatMoqBoxTip(value, unit, quoteType) {
 }
 
 /* 计算快递派成本 */
-function showCost(origin,country,channel,postcode,weight,withBattery){
+function expressRateChannel(channel, withBattery) {
+    const mapping = {
+        'Fast sea express': '美森正班', 'Fast Maston express': '美森正班',
+        'Normal sea express': '美森加班', 'Normal Maston express': '美森加班',
+        'Sea express': '普船', 'ZIM sea express': '合德以星',
+        'Air express': withBattery ? '空派带电' : '空派不带电'
+    };
+    return mapping[channel];
+}
 
-    let cost = 0;
-    if(origin && country && channel.includes('express')){
-        if (channel == 'Fast sea express' || channel == 'Fast Maston express'){
-                channel = "美森正班";
-        } else if (channel == 'Normal sea express' || channel == 'Normal Maston express') {
-            channel = "美森加班";
-        } else if (channel == 'Sea express') {
-            channel = "普船";
-        } else if (channel == 'ZIM sea express') {
-            channel = "合德以星";
-        } else if (channel == 'Air express') {
-            if (withBattery) {
-                channel = "空派带电";
-            } else {
-                channel = "空派不带电";
-            }
-        } else{
-            return;
-        }
-        document.getElementById('southTable').innerText = "华南 (" + channel + ")";
-        document.getElementById('eastTable').innerText = "华东 (" + channel + ")";
-        document.getElementById('t4_channel').value = channel;
-        cost = calculatePrice(origin,channel,postcode,weight) || 0;
+function showCost(origin, country, channel, postcode, weight, withBattery) {
+    const rateChannel = expressRateChannel(channel, withBattery);
+    if (!origin || !country || !rateChannel) return 0;
+    return calculatePrice(origin, rateChannel, postcode, weight, false) || 0;
+}
+
+function syncExpressPrice(data) {
+    const rateChannel = expressRateChannel(data.channel, document.getElementById('battery_check').checked);
+    if (rateChannel) {
+        document.getElementById('t4_region').value = data.origin;
+        document.getElementById('t4_channel').value = rateChannel;
     }
-
-    return cost;
+    refreshExpressPrice();
 }
 
 // 初始化成本提示功能
@@ -1869,29 +1963,43 @@ function updatePickupLocations(warehouse) {
     });
 
     // 监听起始地选择事件
-    pickupLocationSelect.addEventListener("change", function () {
-        updateVehicleOptions(warehouse, this.value);
-    });
-
-    updateVehicleOptions(warehouse, pickupLocationSelect.value);
+    pickupLocationSelect.onchange = updateVehicleOptions;
+    updateVehicleOptions();
 }
 
 /**
  * 根据重量和方数更新车型下拉选项
  */
-function updateVehicleOptions(warehouse, pickupLocation)  {
-    const weight = parseFloat(document.getElementById("cargo-weight").value) || 0;
-    const volume = parseFloat(document.getElementById("cargo-volume").value) || 0;
+function updateVehicleOptions() {
+    const warehouse = document.getElementById('delivery-location').value;
+    const pickupLocation = document.getElementById('pickup-location').value;
+    const weight = Number(document.getElementById("cargo-weight").value);
+    const volume = Number(document.getElementById("cargo-volume").value);
+    const feedback = document.getElementById('vehicle-feedback');
+    const vehicleSelect = document.getElementById('vehicle-select');
+    highlightSelectedVehicle('');
+    document.getElementById('pickup-fee-display').value = '';
+    vehicleSelect.disabled = true;
+    feedback.className = 'text-danger';
+    if (!(weight > 0 && volume > 0)) {
+        vehicleSelect.replaceChildren(new Option('待输入', ''));
+        const invalid = ['cargo-weight','cargo-volume'].some(id => {
+            const input = document.getElementById(id);
+            return input.validity.badInput || (input.value !== '' && Number(input.value) <= 0);
+        });
+        feedback.textContent = invalid ? '重量和方数均须大于 0' : '请填写重量和方数';
+        if (!invalid) feedback.className = 'text-muted';
+        return;
+    }
 
     // 获取合适的车型
     const suitableVehicles = getAvailableVehicles(weight, volume);
 
-    // 更新车型下拉选项
-    const vehicleSelect = document.getElementById("vehicle-select");
 
     // 如果没有合适的车型，提示用户
     if (suitableVehicles.length === 0) {
         vehicleSelect.innerHTML = '<option value="">无合适车型</option>';
+        feedback.textContent = '载重或容积超出可选车型范围';
 
         return;
     }
@@ -1913,15 +2021,18 @@ function updateVehicleOptions(warehouse, pickupLocation)  {
         }
     }
 
-    // 高亮显示最小车型
-    highlightSelectedVehicle(minVehicle.name);
-
-    // 监听车型选择事件
-    vehicleSelect.addEventListener("change", function () {
-        updatePickupFee(warehouse, pickupLocation, this.value);
-    });
-
-    updatePickupFee(warehouse, pickupLocation, vehicleSelect.value);
+    vehicleSelect.disabled = false;
+    vehicleSelect.value = minVehicle.name;
+    vehicleSelect.onchange = () => {
+        const selected = suitableVehicles.find(item => item.name === vehicleSelect.value);
+        highlightSelectedVehicle(selected.name);
+        updatePickupFee(warehouse, pickupLocation, selected.name);
+        const hasFee = document.getElementById('pickup-fee-display').value !== '';
+        feedback.className = hasFee ? 'text-muted' : 'text-warning-emphasis';
+        feedback.textContent = (hasFee ? '' : '该线路未配置此车型费用，请人工核价。') +
+            '匹配上限 ' + (selected.loadWeightRange[1] - 100) + ' kg / ' + (selected.loadVolumeRange[1] - 1) + ' m³';
+    };
+    vehicleSelect.onchange();
 }
 /**
  * 突出显示所选车型行
@@ -1954,7 +2065,7 @@ function updatePickupFee(warehouse, pickupLocation, selectedVehicle) {
     const vehicles = window.data.pickupFee[warehouse]?.pickupLocations[pickupLocation] || [];
     const selectedVehicleInfo = vehicles.find(vehicle => vehicle.vehicle === selectedVehicle);
 
-    if (selectedVehicleInfo) {
+    if (selectedVehicleInfo?.fee != null) {
         document.getElementById("pickup-fee-display").value = selectedVehicleInfo.fee;
     } else {
         document.getElementById("pickup-fee-display").value = "";
@@ -1965,6 +2076,13 @@ function updatePickupFee(warehouse, pickupLocation, selectedVehicle) {
  * 一键清空箱规表格
  */
 function clearBoxTable() {
+    clearTimeout(historyTimer);
+    document.getElementById('box-error').textContent = '';
+    document.querySelectorAll('#box-table .is-invalid').forEach(cell => cell.classList.remove('is-invalid'));
+    if (importedBoxes !== null) {
+        importStale = true;
+        updateQuote();
+    }
     // 清空箱规识别输入框
     document.getElementById('dimension-input').value = '';
     const excelPaste = document.getElementById('box-excel-paste');
@@ -2247,6 +2365,7 @@ function fillQuantityToOne() {
  * 保存报价历史记录（写入 youzi_v2 SQLite，不再使用 localStorage）
  */
 function saveQuoteHistory() {
+    if (quoteError()) return;
     try {
         // 获取当前报价的所有数据
         var qcEl = document.getElementById('quote-customer-code');
@@ -2590,6 +2709,7 @@ function loadQuoteToForm(quoteId) {
             return;
         }
         
+        setQuoteSource("来自报价历史");
         // 填充表单数据
         document.getElementById('address').value = record.address;
         document.getElementById('postcode').value = record.postcode;
@@ -2818,16 +2938,38 @@ function batchUsesMultiSpec() {
     return document.getElementById('batch-multi-spec').checked;
 }
 
+function invalidateBatch(message = '') {
+    batchQuoteData.results = [];
+    const table = document.getElementById('batch-quote-tables-container');
+    table.replaceChildren();
+    table.style.display = 'none';
+    document.getElementById('batch-export').disabled = true;
+    document.getElementById('batch-quote-empty-state').style.display = message ? 'none' : 'block';
+    document.getElementById('batch-feedback').textContent = message;
+    if (document.getElementById('toastMessage').textContent === '批量报价生成完成') {
+        document.getElementById('copyToast').style.display = 'none';
+    }
+}
+
+function batchError(reason) {
+    invalidateBatch(reason + '，结果不可用');
+    showToast(reason, 'warning');
+}
+
+function batchChanged() {
+    if (batchQuoteData.results.length || document.getElementById('batch-feedback').textContent) {
+        invalidateBatch('输入已变更，请重新生成报价');
+    }
+}
+
 function toggleBatchMultiSpec() {
+    invalidateBatch();
     const multi = batchUsesMultiSpec();
     document.getElementById('batch-multi-editor').hidden = !multi;
     if (multi) renderBatchMatrix();
     for (const id of ['batch-box-spec', 'batch-address-distribution']) {
         document.getElementById(id).closest('.mb-3').hidden = multi;
     }
-    batchQuoteData.results = [];
-    document.getElementById('batch-quote-tables-container').style.display = 'none';
-    document.getElementById('batch-quote-empty-state').style.display = 'block';
     if (!multi) { parseBatchBoxSpec(); parseBatchAddressDistribution(); }
 }
 
@@ -2859,6 +3001,7 @@ function parseBatchRecognition(raw) {
     const specs = [];
     for (const [index, line] of lines.entries()) {
         if (index === 0 && /^(?:箱数|数量|重量|quantity|qty)(?:\s|$)/i.test(line)) continue;
+        if (/[-−]\s*\d/.test(line)) throw Error('第' + (index + 1) + '行不能有负数');
         const excel = parseExcelTsvBoxPaste(line);
         if (excel && excel.length === 1) { specs.push(excel[0]); continue; }
         const dims = line.match(/(\d+(?:\.\d+)?)\s*(?:cm\s*)?[*xX×хХ]\s*(\d+(?:\.\d+)?)\s*(?:cm\s*)?[*xX×хХ]\s*(\d+(?:\.\d+)?)\s*(cm|mm|m|米|inch|in|英寸)?/i);
@@ -2932,7 +3075,7 @@ function renderBatchMatrix() {
             input.type = 'number'; input.min = '0'; input.step = c < 4 ? 'any' : '1';
             input.className = 'form-control form-control-sm'; input.value = value;
             input.setAttribute('aria-label', `箱规${r + 1} ${c < 4 ? ['重量','长','宽','高'][c] : '地址' + (c - 3) + '箱数'}`);
-            input.oninput = () => {if(c < 4) row.values[c] = input.value; else row.quantities[c - 4] = input.value; updateBatchMatrix();};
+            input.oninput = () => {const raw = input.validity.badInput ? 'invalid' : input.value; if(c < 4) row.values[c] = raw; else row.quantities[c - 4] = raw; updateBatchMatrix();};
             td.append(input);
         });
         const operations = tr.insertCell();
@@ -2970,33 +3113,40 @@ function updateBatchMatrix() {
             const active = row.values.some(v => v !== '') || row.quantities.some(v => v !== '');
             const validSpec = values.every(v => Number.isFinite(v) && v > 0);
             if (active && !validSpec) errors.push(`箱规${r + 1}重量或尺寸无效`);
-            if (!Number.isInteger(q) || q < 0) errors.push(`箱规${r + 1}地址${c + 1}箱数无效`);
-            if (validSpec && Number.isInteger(q) && q > 0) specs.push({weight:values[0],length:values[1],width:values[2],height:values[3],quantity:q});
+            if (!Number.isSafeInteger(q) || q < 0) errors.push('箱规第' + (r + 1) + '行 · ' + (address || '地址' + (c + 1)) + ' 箱数须为非负整数');
+            if (validSpec && Number.isSafeInteger(q) && q > 0) specs.push({weight:values[0],length:values[1],width:values[2],height:values[3],quantity:q});
         });
         batchAddressCargo.push({address, specs, valid:true});
         const total = summarizeBatchCargo(specs, 'Sea truck');
         document.querySelectorAll('.batch-matrix-address-total')[c].textContent = `${total.quantity}箱 / ${total.totalWeight}kg / ${total.totalVolume}cbm`;
     });
     document.querySelectorAll('.batch-matrix-row-total').forEach((cell, r) => {
-        cell.textContent = batchMatrix.rows[r].quantities.reduce((sum, q) => sum + (Number(q) || 0), 0) + '箱';
+        const quantities = batchMatrix.rows[r].quantities.map(Number);
+        cell.textContent = quantities.every(q => Number.isSafeInteger(q) && q >= 0)
+            ? quantities.reduce((sum, q) => sum + q, 0) + '箱' : '—';
     });
     const table = document.querySelector('.batch-matrix-table');
     table.querySelectorAll('thead input').forEach((input, c) => input.classList.toggle('is-invalid', (batchMatrix.validationRequested || batchMatrix.addresses[c] !== '') && (!/^[A-Z0-9-]+$/.test(batchMatrix.addresses[c]) || batchMatrix.addresses.indexOf(batchMatrix.addresses[c]) !== c)));
     table.querySelectorAll('tbody tr').forEach((tr,r) => tr.querySelectorAll('input').forEach((input,c) => {
         const row = batchMatrix.rows[r], active = row.values.some(v => v !== '') || row.quantities.some(v => v !== '');
-        const n = Number(input.value);
-        input.classList.toggle('is-invalid', c < 4 ? active && (batchMatrix.validationRequested || input.value !== '') && (!Number.isFinite(n) || n <= 0) : !Number.isInteger(n) || n < 0);
+        const n = input.validity.badInput ? NaN : Number(input.value);
+        input.classList.toggle('is-invalid', c < 4 ? active && (batchMatrix.validationRequested || input.value !== '') && (!Number.isFinite(n) || n <= 0) : !Number.isSafeInteger(n) || n < 0);
     }));
     if (!batchAddressCargo.some(item => item.specs.length)) errors.push('请录入箱规并分配箱数');
     batchAddressCargo.forEach(item => item.valid = errors.length === 0);
     const status = document.getElementById('batch-matrix-status');
-    status.textContent = errors.length ? (batchMatrix.validationRequested ? [...new Set(errors)].join('；') : '填写仓码和箱规，再按地址分配箱数；空白箱数按 0。') : '分配已就绪，可生成报价';
-    status.classList.toggle('text-danger', batchMatrix.validationRequested && errors.length > 0);
-    if (batchQuoteData.results.length) {
-        if (!errors.length) generateBatchQuote();
-        else { batchQuoteData.results = []; document.getElementById('batch-quote-tables-container').style.display = 'none'; }
+    const showErrors = errors.length && (batchMatrix.validationRequested ||
+        errors.some(error => error.includes('非负整数')) || table.querySelector('.is-invalid'));
+    status.textContent = showErrors ? [...new Set(errors)].join('；') + '。结果不可用' :
+        errors.length ? '空白箱数按 0 处理' : '分配已就绪';
+    status.classList.toggle('text-danger', !!showErrors);
+    if (errors.length) {
+        invalidateBatch();
+    } else if (batchQuoteData.results.length) {
+        generateBatchQuote(true);
     }
 }
+
 function pasteBatchMatrix() {
     const lines = document.getElementById('batch-matrix-paste').value.trim().split(/\r?\n/).map(line => line.split('\t').map(cell => cell.trim()));
     if (lines.length < 2 || lines[0].length < 5 || lines.some(row => row.length !== lines[0].length)) return showToast('请粘贴含表头的完整 Excel 分配表，各行列数需一致', 'warning');
@@ -3006,23 +3156,25 @@ function pasteBatchMatrix() {
 }
 
 function summarizeBatchCargo(specs, channel) {
-    const minimum = channel.includes('express') && channel !== 'Express' ? (channel.includes('Air') ? 10 : 12) : 0;
+    const isAir = channel.includes('Air') && channel.includes('express');
+    const minimum = isAir ? 10 : channel.includes('express') ? 12 : 0;
     const divisor = channel === 'Express' ? 5000 : 6000;
-    let quantity = 0, totalWeight = new Decimal(0), totalVolume = new Decimal(0);
+    let quantity = 0, totalWeight = new Decimal(0);
     let actual = new Decimal(0), billingVolume = new Decimal(0), expressVolume = new Decimal(0), totalBoxVolume = new Decimal(0);
     for (const spec of specs) {
         const q = new Decimal(spec.quantity), w = new Decimal(spec.weight);
         const volume = new Decimal(spec.length).mul(spec.width).mul(spec.height);
         quantity += spec.quantity;
         totalWeight = totalWeight.add(w.mul(q));
-        totalVolume = totalVolume.add(volume.mul(q).div(1000000).mul(100).ceil().div(100));
         totalBoxVolume = totalBoxVolume.add(volume.mul(q));
-        actual = actual.add(Decimal.max(w, minimum).mul(q));
+        const seaNeedsMinimum = w.lt(12) && volume.lt(12 * divisor) && (w.gt(0) || volume.gt(0));
+        const actualPerBox = isAir || seaNeedsMinimum ? Decimal.max(w, minimum) : w;
+        actual = actual.add(actualPerBox.mul(q));
         // 与箱规计算器一致：累计体积后只除一次，避免循环小数在整数边界多进一公斤。
-        billingVolume = billingVolume.add(Decimal.max(volume, divisor * minimum).mul(q));
+        billingVolume = billingVolume.add(Decimal.max(volume, isAir ? divisor * minimum : 0).mul(q));
         expressVolume = expressVolume.add(Decimal.max(w.mul(divisor), volume).mul(q));
     }
-    return {quantity, totalWeight, totalVolume, dimensionWeight: totalBoxVolume.div(divisor),
+    return {quantity, totalWeight, totalVolume: totalBoxVolume.div(1000000), dimensionWeight: totalBoxVolume.div(divisor),
         chargeWeight: (channel === 'Express' ? expressVolume : Decimal.max(actual.mul(divisor), billingVolume)).div(divisor).ceil()};
 }
 
@@ -3038,17 +3190,22 @@ function prepareBatchMultiSpec() {
     batchQuoteData.addressDistribution = batchAddressCargo.filter(item => item.specs.length).map(item => ({address: item.address,
         quantity: item.specs.reduce((sum, spec) => sum + spec.quantity, 0), specs: item.specs.map(spec => ({...spec}))}));
     batchQuoteData.boxSpec = {totalQuantity: totals.quantity, weight: totals.totalWeight.div(totals.quantity).toNumber(),
-        volume: totals.totalVolume.div(totals.quantity).toNumber()};
+        volume: totals.totalVolume.div(totals.quantity).toNumber(), rawVolume: totals.totalVolume};
     return true;
 }
 
 function parseBatchBoxSpec() {
+    batchChanged();
     let input = document.getElementById('batch-box-spec').value.trim();
     if (!input) {
         batchQuoteData.boxSpec = null;
-        return;
+        return '请先输入箱规信息';
     }
     
+    if (invalidCargoText(input)) {
+        batchQuoteData.boxSpec = null;
+        return '重量和尺寸须大于 0，箱数须为正整数';
+    }
     // 预处理：去掉.00和cm，简化识别
     // 去掉 .00（但保留其他小数，如 .5）
     input = input.replace(/\.00(?=\D|$)/g, '');
@@ -3059,7 +3216,7 @@ function parseBatchBoxSpec() {
     // 支持多种格式：45*45*50 10KG 50CTNS、45x45x50 10kg 50箱、90*35*35 cm 等
     const dimensionRegex = /(\d+(?:\.\d+)?)\s*[*xX×хХ]\s*(\d+(?:\.\d+)?)\s*[*xX×хХ]\s*(\d+(?:\.\d+)?)\s*(cm|mm|MM|m|M|米|inch|in|英寸)?/i;
     const weightRegex = /([\d.]+)\s*(kg|kgs|lb|lbs|磅)/i;
-    const quantityRegex = /(\d+)\s*(X|\s*)\s*(BOX|BOXES|Boxs|CARTON|CARTONS|ctn|ctns|件|箱|pal|pallets|托)/i;
+    const quantityRegex = /(\d+(?:\.\d+)?)\s*(X|\s*)\s*(BOX|BOXES|Boxs|CARTON|CARTONS|ctn|ctns|件|箱|pal|pallets|托)/i;
     
     // 提取尺寸信息
     const dimensionMatch = input.match(dimensionRegex);
@@ -3107,11 +3264,11 @@ function parseBatchBoxSpec() {
     const quantityMatch = input.match(quantityRegex);
     let totalQuantity = 0;
     if (quantityMatch) {
-        totalQuantity = parseInt(quantityMatch[1]);
+        totalQuantity = Number(quantityMatch[1]);
     }
     
     // 验证是否成功解析了所有必要信息
-    if (length > 0 && width > 0 && height > 0 && weight > 0 && totalQuantity > 0) {
+    if ([length,width,height,weight,totalQuantity].every(n => Number.isFinite(n) && n > 0) && Number.isSafeInteger(totalQuantity)) {
         const volume = (length * width * height) / 1000000; // 转换为cbm
         
         batchQuoteData.boxSpec = {
@@ -3120,41 +3277,31 @@ function parseBatchBoxSpec() {
             height: height,
             weight: weight,
             volume: volume,
+            rawVolume: new Decimal(length).mul(width).mul(height).mul(totalQuantity).div(1000000),
             totalQuantity: totalQuantity
         };
         
     } else {
         batchQuoteData.boxSpec = null;
+        if (!dimensionMatch) return '请填写完整的长×宽×高';
+        if (!length || !width || !height) return (!length ? '长' : !width ? '宽' : '高') + '须大于 0';
+        return !weight ? '单箱实重须大于 0' : '箱数须为正整数';
     }
 }
 
-/**
- * 解析地址分配
- */
 function parseBatchAddressDistribution() {
+    batchChanged();
+    batchQuoteData.addressDistribution = [];
     const input = document.getElementById('batch-address-distribution').value.trim();
-    if (!input) {
-        batchQuoteData.addressDistribution = [];
-        return;
-    }
-    
-    // 解析格式：RDU4 4CTNS | AVP1 25CTNS | LAS1 20CTNS | GYR3 1CTNS
-    const addressPairs = input.split('|').map(pair => pair.trim());
+    if (!input) return '请先输入地址分配';
     const distribution = [];
-    
-    addressPairs.forEach(pair => {
-        const regex = /([A-Z0-9]+)\s+(\d+)\s*(?:CTNS|ctns)?/i;
-        const match = pair.match(regex);
-        
-        if (match) {
-            const [, address, quantity] = match;
-            distribution.push({
-                address: address.toUpperCase(),
-                quantity: parseInt(quantity)
-            });
+    for (const [i, pair] of input.split('|').entries()) {
+        const match = pair.trim().match(/^([A-Z0-9-]+)\s+(\d+)\s*(?:CTNS?|箱)?$/i);
+        if (!match || !Number.isSafeInteger(Number(match[2])) || Number(match[2]) < 1) {
+            return '第' + (i + 1) + '个地址请填写仓码和正整数箱数';
         }
-    });
-    
+        distribution.push({address:match[1].toUpperCase(), quantity:Number(match[2])});
+    }
     batchQuoteData.addressDistribution = distribution;
 }
 
@@ -3285,22 +3432,19 @@ function getAddressDisplayContent(address, postcode, channel) {
 /**
  * 生成批量报价
  */
-function generateBatchQuote() {
-    if (batchUsesMultiSpec() && !prepareBatchMultiSpec()) return;
-    if (!batchQuoteData.boxSpec) {
-        showToast('请先输入箱规信息');
-        return;
+function generateBatchQuote(automatic = false) {
+    invalidateBatch();
+    if (batchUsesMultiSpec()) {
+        if (!prepareBatchMultiSpec()) return;
+    } else {
+        const reason = parseBatchBoxSpec() || parseBatchAddressDistribution();
+        if (reason || !batchQuoteData.boxSpec) return batchError(reason || '请先输入箱规信息');
     }
-    
-    if (batchQuoteData.addressDistribution.length === 0) {
-        showToast('请先输入地址分配');
-        return;
-    }
-    
+
     // 验证总箱数是否匹配
     const totalDistributedQuantity = batchQuoteData.addressDistribution.reduce((sum, item) => sum + item.quantity, 0);
     if (totalDistributedQuantity !== batchQuoteData.boxSpec.totalQuantity) {
-        showToast(`总箱数不匹配！箱规中总箱数：${batchQuoteData.boxSpec.totalQuantity}，分配箱数：${totalDistributedQuantity}`);
+        batchError(`总箱数不匹配！箱规中总箱数：${batchQuoteData.boxSpec.totalQuantity}，分配箱数：${totalDistributedQuantity}`);
         return;
     }
     
@@ -3310,12 +3454,12 @@ function generateBatchQuote() {
     const country = document.getElementById('country-select').value;
     
     if (selectedChannels.length === 0) {
-        showToast('请至少选择一个渠道');
+        batchError('请至少选择一个渠道');
         return;
     }
     
     if (!origin) {
-        showToast('请先选择发货地');
+        batchError('请先选择发货地');
         return;
     }
     
@@ -3327,7 +3471,7 @@ function generateBatchQuote() {
     if (hasExpressChannel) {
         const shippingRegion = document.getElementById('batch-shipping-region').value;
         if (!shippingRegion) {
-            showToast('请选择发货区域');
+            batchError('请选择发货区域');
             return;
         }
     }
@@ -3403,7 +3547,8 @@ function generateBatchQuote() {
     document.getElementById('batch-quote-tables-container').style.display = 'block';
     document.getElementById('batch-quote-empty-state').style.display = 'none';
     
-    showToast('批量报价生成完成');
+    document.getElementById('batch-export').disabled = false;
+    if (!automatic) showToast('批量报价生成完成', 'success');
 }
 
 /**
@@ -3453,8 +3598,8 @@ function renderBatchQuoteTable() {
         const uniqueAddresses = new Set(items.map(item => item.address));
         addressCount = uniqueAddresses.size;
         
-        // 计算利率
-        const profitRate = totalCost.greaterThan(0) ? totalProfit.div(totalCost).mul(100) : new Decimal(0);
+        // 计算成本利润率
+        const profitRate = totalCost.isZero() ? null : totalProfit.div(totalCost).mul(100);
         
         // 创建折叠面板
         const collapseItem = document.createElement('div');
@@ -3482,7 +3627,7 @@ function renderBatchQuoteTable() {
                                     <th style="width: 7%">总实重(KG)</th>
                                     <th style="width: 7%">总体积(cbm)</th>
                                     <th style="width: 7%">计费重(kg)</th>
-                                    <th style="width: 5%">泡比</th>
+                                    <th style="width: 5%" title="实重 ÷ 原始体积">泡比</th>
                                     <th style="width: 7%">成本(RMB)</th>
                                     <th style="width: 7%">利润(RMB)</th>
                                     <th style="width: 7%">报价(RMB)</th>
@@ -3542,8 +3687,8 @@ function renderBatchQuoteTable() {
                                 <div class="summary-card rate-card">
                                     <div class="card-icon">📊</div>
                                     <div class="card-content">
-                                        <div class="card-title">利率</div>
-                                        <div class="card-value">${profitRate.toFixed(1)}%</div>
+                                        <div class="card-title">成本利润率</div>
+                                        <div class="card-value">${profitRate === null ? '—' : profitRate.toFixed(1) + '%'}</div>
                                     </div>
                                 </div>
                             </div>
@@ -3565,7 +3710,7 @@ function renderBatchQuoteTable() {
                             </div>
                             <div class="col-md-2-4">
                                 <div class="data-card">
-                                    <div class="data-label">总体积</div>
+                                    <div class="data-label">总体积 <small>按原始体积汇总</small></div>
                                     <div class="data-value">${totalVolume.mul(100).ceil().div(100).toFixed(2)} cbm</div>
                                 </div>
                             </div>
@@ -3777,8 +3922,8 @@ function updateCollapseSummaryInfo() {
         const uniqueAddresses = new Set(items.map(item => item.address));
         addressCount = uniqueAddresses.size;
         
-        // 计算利率
-        const profitRate = totalCost.greaterThan(0) ? totalProfit.div(totalCost).mul(100) : new Decimal(0);
+        // 计算成本利润率
+        const profitRate = totalCost.isZero() ? null : totalProfit.div(totalCost).mul(100);
         
         // 更新折叠框内的汇总信息
         const collapseElement = document.getElementById(`collapse-${channelId}`);
@@ -3829,8 +3974,8 @@ function updateCollapseSummaryInfo() {
                             <div class="summary-card rate-card">
                                 <div class="card-icon">📊</div>
                                 <div class="card-content">
-                                    <div class="card-title">利率</div>
-                                    <div class="card-value">${profitRate.toFixed(1)}%</div>
+                                    <div class="card-title">成本利润率</div>
+                                    <div class="card-value">${profitRate === null ? '—' : profitRate.toFixed(1) + '%'}</div>
                                 </div>
                             </div>
                         </div>
@@ -3852,7 +3997,7 @@ function updateCollapseSummaryInfo() {
                         </div>
                         <div class="col-md-2-4">
                             <div class="data-card">
-                                <div class="data-label">总体积</div>
+                                <div class="data-label">总体积 <small>按原始体积汇总</small></div>
                                 <div class="data-value">${totalVolume.mul(100).ceil().div(100).toFixed(2)} cbm</div>
                             </div>
                         </div>
@@ -3882,7 +4027,7 @@ function updateCollapseSummaryInfo() {
  */
 function exportBatchQuote() {
     if (batchQuoteData.results.length === 0) {
-        showToast('请先生成批量报价');
+        showToast('请先生成批量报价', 'warning');
         return;
     }
 
@@ -3928,7 +4073,7 @@ function exportByAddress() {
         const items = addressGroups[address];
         const firstItem = items[0];
         
-        exportText += `To ${address},${firstItem.quantity}ctns ${Math.ceil(firstItem.totalWeight)}kg ${firstItem.totalVolume.toFixed(2)}cbm\n`;
+        exportText += `To ${address},${firstItem.quantity}ctns ${Math.ceil(firstItem.totalWeight)}kg ${firstItem.totalVolume.toFixed(2, Decimal.ROUND_UP)}cbm\n`;
         
         // 为每个渠道生成报价行
         items.forEach(item => {
@@ -3971,7 +4116,7 @@ function exportByChannel() {
             const unitPrice = new Decimal(item.unitPrice);
             const totalCost = unitPrice.mul(new Decimal(item.chargeWeight));
 
-            exportText += `To ${item.address},${item.quantity}ctns ${Math.ceil(item.totalWeight)}kg ${item.totalVolume.toFixed(2)}cbm\n`;
+            exportText += `To ${item.address},${item.quantity}ctns ${Math.ceil(item.totalWeight)}kg ${item.totalVolume.toFixed(2, Decimal.ROUND_UP)}cbm\n`;
             exportText += `${item.channel}: ${unitPrice.toFixed(2)} usd/kg * ${Math.ceil(item.chargeWeight)}kg = ${totalCost.toFixed(2)}usd ${item.transitTime} days\n\n`;
         });
     });
@@ -3986,8 +4131,8 @@ function exportByChannel() {
  * 导出Excel格式
  */
 function exportExcel() {
-    if (!batchQuoteData.boxSpec) {
-        showToast('请先生成批量报价');
+    if (!batchQuoteData.boxSpec || !batchQuoteData.results.length) {
+        showToast('请先生成批量报价', 'warning');
         return;
     }
     
@@ -4071,7 +4216,7 @@ function exportExcel() {
     // 添加汇总行
     const boxSpec = batchQuoteData.boxSpec;
     const totalQuantity = boxSpec.totalQuantity;
-    const totalVolume = new Decimal(boxSpec.volume).mul(new Decimal(totalQuantity));
+    const totalVolume = boxSpec.rawVolume;
     const totalWeight = new Decimal(boxSpec.weight).mul(new Decimal(totalQuantity));
     
     // 计算基础总成本（不含提货费）
@@ -4170,16 +4315,20 @@ function exportExcel() {
         const fileName = `${fileNamePrefix}${totalQuantity}ctns_quote_${month}${day}.xlsx`;
         
         // 生成并下载Excel文件
+        const currentResults = batchQuoteData.results;
         workbook.xlsx.writeBuffer().then(function(buffer) {
+            if (batchQuoteData.results !== currentResults) {
+                showToast('报价已变更，请重新导出', 'warning');
+                return;
+            }
             const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
             const link = document.createElement('a');
             link.href = URL.createObjectURL(blob);
             link.download = fileName;
             link.click();
             URL.revokeObjectURL(link.href);
-        });
-        
-        showToast('Excel文件已下载');
+            showToast('已发起 Excel 下载');
+        }).catch(() => showToast('生成 Excel 失败，请重试', 'error'));
     } else {
         // 降级使用XLSX
         const ws = XLSX.utils.aoa_to_sheet(data);
@@ -4204,14 +4353,14 @@ function exportExcel() {
  */
 function getExportSummary() {
     // 直接使用箱规信息计算汇总
-    if (!batchQuoteData.boxSpec) {
+    if (!batchQuoteData.boxSpec || !batchQuoteData.results.length) {
         return '---\nTotal are 0ctns 0kg 0.00cbm\nPickup fee: 0 usd\n';
     }
     
     const boxSpec = batchQuoteData.boxSpec;
     const totalQuantity = new Decimal(boxSpec.totalQuantity);
     const totalWeight = new Decimal(boxSpec.weight).mul(totalQuantity);
-    const totalVolume = new Decimal(boxSpec.volume).mul(totalQuantity);
+    const totalVolume = boxSpec.rawVolume;
 
     let pickupFee = new Decimal(document.getElementById('batch-pickup-fee').value || 0);
     pickupFee = pickupFee.div(new Decimal(exchange_rate)).ceil();
@@ -4227,6 +4376,8 @@ function getExportSummary() {
  * 清空批量报价
  */
 function clearBatchQuote() {
+    document.getElementById('batch-matrix-paste').value = '';
+    document.getElementById('batch-matrix-recognition').value = '';
     document.getElementById('batch-box-spec').value = '';
     document.getElementById('batch-address-distribution').value = '';
     batchAddressCargo.length = 0;
@@ -4241,23 +4392,7 @@ function clearBatchQuote() {
         results: []
     };
     
-    // 清空汇总信息
-    document.getElementById('batch-total-quantity').textContent = '0';
-    document.getElementById('batch-total-weight').textContent = '0';
-    document.getElementById('batch-total-charge-weight').textContent = '0';
-    document.getElementById('batch-total-volume').textContent = '0';
-    document.getElementById('batch-total-cost').textContent = '0';
-    document.getElementById('batch-total-profit').textContent = '0';
-    document.getElementById('batch-profit-rate').textContent = '0';
-    document.getElementById('batch-total-price-rmb').textContent = '0';
-    document.getElementById('batch-total-price-usd').textContent = '0';
-    document.getElementById('batch-address-count').textContent = '0';
-    document.getElementById('batch-address-count-2').textContent = '0';
-    
-    // 隐藏表格，显示空状态
-    document.getElementById('batch-quote-tables-container').style.display = 'none';
-    document.getElementById('batch-quote-empty-state').style.display = 'block';
-    
+    invalidateBatch();
     showToast('批量报价已清空');
 }
 
@@ -4265,17 +4400,14 @@ function clearBatchQuote() {
 document.addEventListener('DOMContentLoaded', function() {
     // 添加渠道选择事件监听器
     addChannelSelectionListeners();
-    const refreshMultiQuote = () => {
-        if (batchUsesMultiSpec() && batchQuoteData.results.length) {
-            if (batchAddressCargo.length && batchAddressCargo.every(item => item.valid) && getSelectedChannels().length) generateBatchQuote();
-            else {
-                batchQuoteData.results = [];
-                document.getElementById('batch-quote-tables-container').style.display = 'none';
-            }
-        }
+    const refreshBatch = () => {
+        if (batchUsesMultiSpec() && batchQuoteData.results.length) generateBatchQuote(true);
+        else batchChanged();
     };
-    document.getElementById('batch-profit').addEventListener('input', refreshMultiQuote);
-    document.querySelectorAll('#batch-quote input[type="checkbox"][value], #batch-shipping-region').forEach(input => input.addEventListener('change', refreshMultiQuote));
+    document.querySelectorAll('#batch-profit, #batch-pickup-fee, #batch-product-name').forEach(input =>
+        input.addEventListener('input', refreshBatch));
+    document.querySelectorAll('#batch-quote input[type="checkbox"][value], #batch-shipping-region, #origin-select, #country-select, #battery_check')
+        .forEach(input => input.addEventListener('change', refreshBatch));
 });
 
 /**
@@ -4474,6 +4606,7 @@ function toggleVolumeRatioVisibility() {
 
 // 复制当前可编辑报价文本，而非重新生成内容。
 async function copyQuoteText(button) {
+    if (quoteError()) return showToast(quoteError(), "warning");
     const notes = document.getElementById('notes');
     if (!notes.value.trim()) {
         showToast('暂无报价可复制', 'warning');

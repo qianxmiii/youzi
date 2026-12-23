@@ -105,7 +105,7 @@
               <button type="button" class="btn btn-primary btn-sm box-parse-button" onclick="parseExcelBoxPasteFromTextarea()">
                 <i class="bi bi-table"></i> 解析表格并填入
               </button>
-              <span class="form-text mb-0">支持两种格式：<strong>三列（箱数→重量→长×宽×高）</strong> 或 <strong>五列（箱数→重量→长→宽→高）</strong>；尺寸可分别带 cm，如 59 cm × 42.5 × 47.5 cm；直接从 Excel 复制即可</span>
+              <span class="form-text mb-0">支持两种格式：<strong>三列（箱数→重量→长×宽×高）</strong> 或 <strong>五列（箱数→重量→长→宽→高）</strong>；尺寸可分别带 cm，如 59 cm × 42.5 × 47.5 cm；支持空格或 Tab 分列</span>
             </div>
           </div>
           <div class="box-batch-toolbar" role="group" aria-label="箱规批量操作">
@@ -128,6 +128,7 @@
         </div>
 
         <!-- 箱规输出表格 -->
+        <div id="box-error" role="alert" class="small text-danger"></div>
         <div class="box-table-scroll">
         <table class="table table-bordered box-spec-table">
           <colgroup>
@@ -279,7 +280,7 @@
                 <form>
                   <!-- 报价识别：箱数、重量、体积 -->
                   <div>
-                    <label for="package-info-input" class = "subtitle">报价识别</label>
+                    <label for="package-info-input" class = "subtitle">报价识别</label> <small id="quote-source" role="status"></small>
                     <input type="text" id="package-info-input" class="form-control" placeholder="例如: 21ctns 8.3 kg 2.126 cbm 或 45*45*50 10kg 21箱"
                       oninput="parsePackageInfo()" />
                     <div class="form-text">支持格式：箱数 重量 体积 或 长*宽*高 重量 箱数（支持多种分隔符和单位）</div>
@@ -345,7 +346,7 @@
 <th style="width: 6em">利润(RMB)</th>
 <th class="hidden">报价 (RMB)</th>
 <th class="hidden">报价 (USD)</th>
-<th class="quote-computed-cell">利率</th>
+<th class="quote-computed-cell">成本利润率</th>
 <th class="hidden">总利润 (RMB)</th>
 <th class="hidden">总报价 (USD)</th>
 <th class="hidden">总报价 (RMB)</th>
@@ -353,9 +354,9 @@
 <th class="quote-computed-cell">综合单价</th></tr></thead><tbody><tr>
 <td><input type="text" id="address" class="form-control uppercase" onchange="updatePostcode()" oninput="checkSpecificAddress()" /></td>
 <td><input type="text" id="postcode" class="form-control" oninput="checkRemoteAddress()" /></td>
-<td><input type="number" id="quantity" class="form-control" value="0" oninput="updateQuote()" /></td>
-<td><input type="number" id="weight" class="form-control" value="0" oninput="updateQuote()" /></td>
-<td><input type="number" id="volume" class="form-control" value="0" step="any" oninput="updateQuote()" /></td>
+<td><input type="number" id="quantity" class="form-control" value="0" oninput="setQuoteSource('手动输入'); updateQuote()" /></td>
+<td><input type="number" id="weight" class="form-control" value="0" oninput="setQuoteSource('手动输入'); updateQuote()" /></td>
+<td><input type="number" id="volume" class="form-control" value="0" step="any" oninput="setQuoteSource('手动输入'); updateQuote()" /></td>
 <td class="hidden"><input type="number" id="dimensionWeight" class="form-control result" value="0" step="any" oninput="updateQuote()" /></td>
 <td class="quote-computed-cell"><input type="number" id="chargeWeight" class="form-control result" value="0" readonly /></td>
 <td class="quote-computed-cell"><input type="number" id="chargeCBM" class="form-control result" value="0" readonly /></td>
@@ -586,7 +587,7 @@
                           <option value="by-channel">按渠道导出</option>
                           <option value="excel">导出Excel</option>
                         </select>
-                        <button type="button" class="btn btn-sm btn-outline-info" onclick="exportBatchQuote()" style="border-radius: 0 0.375rem 0.375rem 0;">
+                        <button type="button" class="btn btn-sm btn-outline-info" id="batch-export" disabled onclick="exportBatchQuote()" style="border-radius: 0 0.375rem 0.375rem 0;">
                           <i class="bi bi-download"></i> 导出报价
                         </button>
                       </div>
@@ -710,6 +711,7 @@
                   </div>
 
                   <!-- 批量报价结果表格 -->
+                  <div id="batch-feedback" role="status" class="small text-danger"></div>
                   <div id="batch-quote-tables-container" class="accordion" style="display: none;">
                     <!-- 折叠面板将在这里动态生成 -->
                   </div>
@@ -1109,6 +1111,7 @@
               <div class="card mb-4">
                 <div class="card-header bg-secondary">
                   <h5 class="card-title mb-0 text-white fw-bold"><i class="bi bi-receipt me-2"></i>自税成本计算</h5>
+                  <small id="tax-formula" class="text-white"></small>
                 </div>
                 <div class="card-body p-0">
                   <div class="table-responsive">
@@ -1123,9 +1126,9 @@
                     <th width="4.5%" class="text-center text-dark">泡比</th>
                     <th width="6%" class="text-center text-dark">按方表价(RMB)</th>
                     <th width="7%" class="text-center text-dark">按方包税</th>
-                    <th width="5%" class="text-center text-dark">货值(USD)</th>
+                    <th width="5%" class="text-center text-dark">货值<br>USD/计费方</th>
                     <th width="6%" class="text-center text-dark" data-bs-toggle="tooltip" data-bs-title="美国基础关税加征 20%">
-                      税率 (%)<br><span class="badge bg-secondary" style="font-size: 0.65rem;">基础20%</span>
+                      附加税率 (%)<br><span class="badge bg-secondary" style="font-size: 0.65rem;">基础20%</span>
                     </th>
                     <th width="6%" class="text-center text-dark">派送费(USD)</th>
                     <th width="5%" class="text-center text-dark">头程费(RMB)</th>
@@ -1133,7 +1136,7 @@
                     <th width="4%" class="text-center text-dark">税金(RMB)</th>
                     <th width="4.5%" class="text-center fw-bold text-dark">总成本(RMB)</th>
                     <th width="4%" class="text-center text-dark">单价(cbm)</th>
-                    <th width="4%" class="text-center text-dark">单价(kg)</th>
+                    <th width="4%" class="text-center text-dark">单价<br>元/计费kg</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -1311,7 +1314,8 @@
                 </div>
               </div>
 
-              <div class="result mt-3" id="t4_priceResult">单价：--</div>
+              <div class="result mt-3" id="t4_priceResult">单价：待匹配</div>
+              <small class="form-text">使用单地址报价的邮编和计费重查询本地价表。可切换区域和渠道，点击价格不会改写成本。</small>
             </div>
           </div>
 
@@ -1359,6 +1363,7 @@
                     <div class="col-md-3">
                         <label for="pickup-fee-display">提货费 (RMB)</label>
                         <input type="text" id="pickup-fee-display" class="form-control" readonly>
+                        <small id="vehicle-feedback" role="status"></small>
                     </div>
                 </div>
 
@@ -1431,7 +1436,7 @@
                       <div class="mb-3">
                         <label for="daysInput" class="form-label">输入天数</label>
                         <div class="input-group">
-                          <input type="number" class="form-control" id="daysInput" placeholder="正数往后，负数往前" onchange="calculateDateFromDays()" oninput="calculateDateFromDays()">
+                          <input type="number" class="form-control" id="daysInput" step="1" placeholder="整数天，正数往后，负数往前" onchange="calculateDateFromDays()" oninput="calculateDateFromDays()">
                           <span class="input-group-text">天</span>
                         </div>
                         <div class="form-text">正数表示往后计算，负数表示往前计算</div>
@@ -1486,13 +1491,13 @@
                     <div class="card-body">
                       <div class="row">
                         <div class="col-md-3 mb-2">
-                          <button type="button" class="btn btn-outline-primary w-100" onclick="setToday()">设为今天</button>
+                          <button type="button" class="btn btn-outline-primary w-100" onclick="setToday()">基准日、开始日设为今天</button>
                         </div>
                         <div class="col-md-3 mb-2">
-                          <button type="button" class="btn btn-outline-primary w-100" onclick="setTomorrow()">设为明天</button>
+                          <button type="button" class="btn btn-outline-primary w-100" onclick="setTomorrow()">基准日、结束日设为明天</button>
                         </div>
                         <div class="col-md-3 mb-2">
-                          <button type="button" class="btn btn-outline-primary w-100" onclick="setYesterday()">设为昨天</button>
+                          <button type="button" class="btn btn-outline-primary w-100" onclick="setYesterday()">基准日、开始日设为昨天</button>
                         </div>
                         <div class="col-md-3 mb-2">
                           <button type="button" class="btn btn-outline-secondary w-100" onclick="clearAllDateCalc()">全部清空</button>
@@ -2002,7 +2007,7 @@
           <!-- 统计信息 -->
           <div class="mb-3">
             <span class="badge bg-info" id="warehouseCount">共 0 条记录</span>
-            <span class="badge bg-success ms-2" id="warehouseSelectedCount">已选中 0 条</span>
+            <span class="badge bg-success ms-2" id="warehouseSelectedCount">已选中 0 条</span> <button type="button" class="btn btn-sm btn-link" onclick="clearWarehouseSelection()">清空选择</button>
           </div>
 
           <!-- 仓库列表表格 -->

@@ -7,7 +7,7 @@ const source = fs.readFileSync(path.join(__dirname, '../js/logistics.js'), 'utf8
 const context = { Decimal };
 vm.createContext(context);
 vm.runInContext(source.slice(source.indexOf('function summarizeBatchCargo('), source.indexOf('function prepareBatchMultiSpec(')), context);
-vm.runInContext(source.slice(source.indexOf('function calculate()'), source.indexOf('// 导入数据')), context);
+vm.runInContext(source.slice(source.indexOf('let historyTimer;'), source.indexOf('// 导入数据')), context);
 
 // Independent exact integer arithmetic: dimensions and weight support two decimal places.
 function expected(specs, channel) {
@@ -20,8 +20,9 @@ function expected(specs, channel) {
         const q = BigInt(s.quantity);
         const volume = [s.length, s.width, s.height].map(n => BigInt(Math.round(n * 100))).reduce((a, b) => a * b);
         const weight = BigInt(Math.round(s.weight * 100)) * divisor * 10000n;
-        actual += max(weight, minimum * denominator) * q;
-        dimensional += max(volume, minimum * denominator) * q;
+        const applyFloor = channel === 'Air express' || (weight + volume > 0n && max(weight, volume) < minimum * denominator);
+        actual += (applyFloor ? max(weight, minimum * denominator) : weight) * q;
+        dimensional += (channel === 'Air express' ? max(volume, minimum * denominator) : volume) * q;
         express += max(weight, volume) * q;
     }
     const numerator = channel === 'Express' ? express : max(actual, dimensional);
@@ -35,20 +36,34 @@ function calculator(specs, method) {
     get('delivery-method').value = method;
     const rows = specs.map(s => {
         const fields = new Map(Object.entries(s).map(([key, value]) => ['.' + key, node(value)]));
-        return {classList: {remove() {}}, querySelector(selector) { if (!fields.has(selector)) fields.set(selector, node()); return fields.get(selector); }};
+        return {classList: {remove() {}}, querySelectorAll() {return []}, querySelector(selector) { if (!fields.has(selector)) fields.set(selector, node()); return fields.get(selector); }};
     });
     Object.assign(context, {
         document: {querySelectorAll: () => rows, getElementById: get}, boxRules: {},
         showDeliveryMethodHint() {}, applyDimensionCellWarnings() {}, applyQuantityCellWarnings() {}, applySingleWeightCellWarnings() {},
-        bootstrap: {Collapse: class {show() {} hide() {}}}, setTimeout() {},
+        bootstrap: {Collapse: class {show() {} hide() {}}}, setTimeout() {}, clearTimeout() {},
     });
-    context.calculate();
+    if (!context.calculate()) return null;
     return get('billing-weight').innerText;
 }
 
 const channels = [['Sea express', '海派'], ['Air express', '空派'], ['Sea truck', '卡派'], ['Express', '快递5000']];
 const box = (weight, length, width, height, quantity = 1) => ({weight, length, width, height, quantity});
+const seaMix = [box(10.33,30,30,21.6,34), box(16.11,48,44.7,49.5,30), box(14.2,55.5,47,38.5,13), box(17.86,49,43.2,55,19), box(12,49,43.2,39,35)];
+const roundedMix = seaMix.map(s => ({...s, length: Math.ceil(s.length), width: Math.ceil(s.width), height: Math.ceil(s.height)}));
+for (const specs of [seaMix, roundedMix]) {
+    assert.equal(calculator(specs, '海派'), '1836');
+    assert.equal(context.summarizeBatchCargo(specs, 'Sea express').chargeWeight.toString(), '1836');
+}
+// A dense carton offsets the bulky carton. Exactly 12 kg dimensional needs no top-up.
+for (const [height, expectedKg] of [[59, '32'], [60, '30'], [75, '30']]) {
+    const mixed = [box(10, 40, 30, height), box(20, 30, 30, 20)];
+    assert.equal(calculator(mixed, '海派'), expectedKg);
+    assert.equal(context.summarizeBatchCargo(mixed, 'Sea express').chargeWeight.toString(), expectedKg);
+}
 const cases = [
+    ['131 cartons', seaMix],
+    ['131 cartons after import', roundedMix],
     ['reported 67 cartons', [box(19, 53, 42, 54, 67)]],
     ['mixed dense and bulky', [box(20, 60, 30, 50), box(15, 60, 40, 50)]],
     ['below both minimums', [box(8, 30, 30, 30, 5)]],
@@ -73,7 +88,9 @@ for (const [name, specs] of cases) for (const [channel, method] of channels) {
     const want = expected(specs, channel);
     const batch = context.summarizeBatchCargo(specs, channel).chargeWeight.toString();
     const upper = calculator(specs, method);
-    if (batch !== want || upper !== want) failures.push({name, channel, expected: want, batch, calculator: upper});
+    // 零分配仅在地址矩阵可用，箱规表不接受空票或零箱。
+    const validRows = specs.length > 0 && specs.every(s => s.quantity > 0);
+    if (batch !== want || upper !== (validRows ? want : null)) failures.push({name, channel, expected: want, batch, calculator: upper});
 }
 assert.equal(failures.length, 0, JSON.stringify(failures, null, 2));
 console.log(`${cases.length} scenarios × ${channels.length} methods: ${cases.length * channels.length * 2} independent batch/calculator checks passed`);

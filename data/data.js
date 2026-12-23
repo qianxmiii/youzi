@@ -267,15 +267,15 @@ window.data = {
         {
             category: "物流",
             replies: [
-                { chinese: "卫星仓不建议快递派，有拒收风险。", english: "AWD warehouse not suggest ship by express, There is a risk of rejection." },
-                { chinese: "支付方式", english: "You could make payment to us by Bank transfer, Paypal, Payoneer and alibaba link. " },
+                { chinese: "卫星仓不建议快递派，有拒收风险。", english: "We do not recommend express delivery to AWD warehouses because the shipment may be rejected." },
+                { chinese: "支付方式", english: "You can pay by bank transfer, PayPal, Payoneer, or an Alibaba payment link." },
                 {
                     chinese: "如因节假日、码头塞港、罢工、天气、海关查验等不可抗拒因素导致延误不做任何赔偿",
                     english: "Due to force majeure factors such as holidays, port congestion, strikes, weather conditions, and customs inspections, no compensation will be made for any delays."
                 },
                 {
                     chinese: "英国标准托盘尺寸：120cm*100cm*180cm, 欧盟标准托盘：120cm*80cm*180cm",
-                    english: "UK Standard pallet size: 120cm*100cm*180cm, European Standard pallet size: 120cm*80cm*180cm"
+                    english: "Standard pallet dimensions: UK 120 × 100 × 180 cm, Europe 120 × 80 × 180 cm."
                 }  
             ]
         },
@@ -304,33 +304,33 @@ window.data = {
                 // 海运
                 { 
                     chinese: "货物已装柜，等待国内报关", 
-                    english: "The goods have been loaded into the container and is ready for domestic customs declaration."
+                    english: "The goods have been loaded into the container and are ready for export customs declaration."
                 },
                 { 
                     chinese: "国内报关已完成，等待放行", 
-                    english: "The goods have been declared by domestic customs and is waiting for release."
+                    english: "The export declaration has been submitted. We are awaiting customs clearance."
                 },
                 { 
                     chinese: "国内清关已完成，等待运输", 
-                    english: "The goods have been cleared by domestic customs and is ready for shipment."
+                    english: "The goods have cleared export customs and are ready for shipment."
                 },
                 { 
                     chinese: "已到港，等待卸船", 
-                    english: "Arrived at port, waiting for unloading."
+                    english: "The vessel has arrived at the port and is awaiting unloading."
                 },
                 { 
                     chinese: "已卸船，等待预约提柜", 
-                    english: "The ship has been unloaded, waiting for an appointment to pick up the container."
+                    english: "The container has been unloaded. We are awaiting a pickup appointment."
                 },
                 { 
                     chinese: "已提柜，等待拆柜", 
-                    english: "The container has been picked up, waiting for unpacking."
+                    english: "The container has been picked up and is awaiting unpacking."
                 },
                 
                 // ---
                 { 
                     chinese: "已交付UPS/Fedex，请留意官网更新", 
-                    english: "Has been handed over to UPS/Fedex, please pay attention to the official website update."
+                    english: "The shipment has been handed over to UPS/FedEx. Please check the carrier’s website for tracking updates."
                 }
             ]
         }

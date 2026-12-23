@@ -5,7 +5,15 @@
 // 存储所有仓库数据
 let allWarehouses = [];
 let filteredWarehouses = [];
-let selectedWarehouseIds = new Set();
+const selectedWarehouseIds = new Set();
+const warehouseIds = new Map();
+
+function clearWarehouseSelection() {
+    selectedWarehouseIds.clear();
+    renderWarehouseTable();
+    updateSelectAllButton();
+    updateWarehouseStats();
+}
 
 /**
  * 初始化仓库查询模态框
@@ -14,17 +22,13 @@ function initWarehouseModal() {
     // 加载仓库数据
     if (window.warehouseData && window.warehouseData.warehouses) {
         allWarehouses = window.warehouseData.warehouses;
+        allWarehouses.forEach((warehouse, index) => warehouseIds.set(warehouse, 'warehouse-' + index));
         filteredWarehouses = [...allWarehouses];
         
         // 初始化筛选选项
         initWarehouseFilters();
         
-        // 渲染表格
-        renderWarehouseTable();
-        
-        // 更新统计信息和按钮状态
-        updateWarehouseStats();
-        updateSelectAllButton();
+        filterWarehouses();
     } else {
         console.error('仓库数据未加载');
         document.getElementById('warehouseTableBody').innerHTML = `
@@ -146,10 +150,6 @@ function filterWarehouses() {
     
     // 重新渲染表格
     renderWarehouseTable();
-    updateWarehouseStats();
-    
-    // 重置全选状态
-    selectedWarehouseIds.clear();
     updateSelectAllButton();
     updateWarehouseStats();
 }
@@ -173,7 +173,7 @@ function renderWarehouseTable() {
     }
     
     tbody.innerHTML = filteredWarehouses.map((warehouse, index) => {
-        const id = `warehouse-${index}`;
+        const id = warehouseIds.get(filteredWarehouses[index]);
         const isSelected = selectedWarehouseIds.has(id);
         
         return `
@@ -242,7 +242,7 @@ function toggleWarehouseSelection(id) {
 function toggleAllWarehouses(checkbox) {
     if (checkbox.checked) {
         filteredWarehouses.forEach((_, index) => {
-            const id = `warehouse-${index}`;
+            const id = warehouseIds.get(filteredWarehouses[index]);
             selectedWarehouseIds.add(id);
             const itemCheckbox = document.getElementById(id);
             if (itemCheckbox) {
@@ -251,7 +251,7 @@ function toggleAllWarehouses(checkbox) {
         });
     } else {
         filteredWarehouses.forEach((_, index) => {
-            const id = `warehouse-${index}`;
+            const id = warehouseIds.get(filteredWarehouses[index]);
             selectedWarehouseIds.delete(id);
             const itemCheckbox = document.getElementById(id);
             if (itemCheckbox) {
@@ -277,20 +277,20 @@ function updateSelectAllButton() {
     // 检查是否所有项都被选中
     const allSelected = filteredWarehouses.length > 0 && 
         filteredWarehouses.every((_, index) => {
-            const id = `warehouse-${index}`;
+            const id = warehouseIds.get(filteredWarehouses[index]);
             return selectedWarehouseIds.has(id);
         });
     
     if (allSelected) {
         // 全部选中，显示"取消全选"
-        selectAllBtnText.textContent = '取消全选';
+        selectAllBtnText.textContent = '取消全选当前结果';
         selectAllBtn.querySelector('i').className = 'bi bi-x-square';
         if (selectAllCheckbox) {
             selectAllCheckbox.checked = true;
         }
     } else {
         // 未全部选中，显示"全选"
-        selectAllBtnText.textContent = '全选';
+        selectAllBtnText.textContent = '全选当前结果';
         selectAllBtn.querySelector('i').className = 'bi bi-check-all';
         if (selectAllCheckbox) {
             selectAllCheckbox.checked = false;
@@ -308,7 +308,7 @@ function toggleSelectAllWarehouses() {
     // 检查当前是否全部选中
     const allSelected = filteredWarehouses.length > 0 && 
         filteredWarehouses.every((_, index) => {
-            const id = `warehouse-${index}`;
+            const id = warehouseIds.get(filteredWarehouses[index]);
             return selectedWarehouseIds.has(id);
         });
     
@@ -345,17 +345,7 @@ function copySelectedWarehouses() {
         return;
     }
     
-    const selectedWarehouses = [];
-    selectedWarehouseIds.forEach(id => {
-        const checkbox = document.getElementById(id);
-        if (checkbox) {
-            const index = parseInt(checkbox.getAttribute('data-index'));
-            if (index >= 0 && index < filteredWarehouses.length) {
-                selectedWarehouses.push(filteredWarehouses[index]);
-            }
-        }
-    });
-    
+    const selectedWarehouses = Array.from(selectedWarehouseIds, id => allWarehouses[Number(id.slice('warehouse-'.length))]).filter(Boolean);
     if (selectedWarehouses.length === 0) {
         showToast('没有选中的仓库', 'warning');
         return;

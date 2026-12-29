@@ -44,6 +44,7 @@ class CustomerUpdateIn(BaseModel):
         default=None,
         validation_alias=AliasChoices("customerName", "customer_name"),
     )
+    copy_ref_shipment_no: bool | None = Field(default=None, alias="copyRefShipmentNo")
     update_shipments: bool | None = Field(
         default=None,
         validation_alias=AliasChoices("updateShipments", "update_shipments"),

@@ -87,6 +87,7 @@ def update_customer(item_id: str, body: CustomerUpdateIn):
                 is_vip=body.is_vip,
                 note=body.note,
                 customer_lang=body.customer_lang,
+                copy_ref_shipment_no=body.copy_ref_shipment_no,
                 settlement_method=body.settlement_method,
                 settlement_day=body.settlement_day,
                 clear_settlement_day=body.settlement_method is not None

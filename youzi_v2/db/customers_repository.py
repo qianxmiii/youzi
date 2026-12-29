@@ -27,6 +27,7 @@ def _row_to_api(row: sqlite3.Row) -> dict[str, Any]:
         "id": row["id"],
         "customerName": row["customer_name"],
         "customerLang": _customer_lang(row),
+        "copyRefShipmentNo": bool(row["copy_ref_shipment_no"]),
         "isVip": bool(row["is_vip"]),
         "note": row["note"] or "",
         "shipmentCount": int(row["shipment_count"] or 0),
@@ -176,6 +177,7 @@ class CustomersRepository:
         is_vip: bool | None = None,
         note: str | None = None,
         customer_lang: str | None = None,
+        copy_ref_shipment_no: bool | None = None,
         settlement_method: str | None = None,
         settlement_day: int | None = None,
         clear_settlement_day: bool = False,
@@ -188,6 +190,9 @@ class CustomersRepository:
         if note is not None:
             sets.append("note = ?")
             params.append((note or "").strip())
+        if copy_ref_shipment_no is not None:
+            sets.append("copy_ref_shipment_no = ?")
+            params.append(int(copy_ref_shipment_no))
         if customer_lang is not None:
             lang = (customer_lang or "zh").strip().lower()
             sets.append("track_query_lang = ?")

@@ -28,6 +28,7 @@ import {
   type Customer,
   type CustomerLang,
 } from '@/api/customers'
+import { invalidateWorkspace } from '@/composables/useWorkspaceRefresh'
 import VipStarBadge from '@/components/common/VipStarBadge.vue'
 import {
   SETTLEMENT_METHOD_OPTIONS,
@@ -188,6 +189,21 @@ function onCustomerNameBlur(row: Customer) {
   })
 }
 
+const savingCopyPreference = ref(new Set<string>())
+
+async function toggleCopyPreference(row: Customer, value: boolean) {
+  if (savingCopyPreference.value.has(row.id)) return
+  savingCopyPreference.value.add(row.id)
+  try {
+    replaceRow(await updateCustomer(row.id, { copyRefShipmentNo: value }))
+    invalidateWorkspace()
+  } catch (e) {
+    message.error(e instanceof Error ? e.message : '复制偏好保存失败')
+  } finally {
+    savingCopyPreference.value.delete(row.id)
+  }
+}
+
 async function patchRow(row: Customer, patch: Parameters<typeof updateCustomer>[1]) {
   try {
     const updated = await updateCustomer(row.id, patch)
@@ -308,6 +324,19 @@ const columns: DataTableColumns<Customer> = [
           void patchRow(row, { customerLang: v })
         },
       }),
+  },
+  {
+    title: () => h('span', { title: '适用于复制明细、转单号、DW 和 POD 文件名' }, '复制带关联单号'),
+    key: 'copyRefShipmentNo',
+    width: 154,
+    align: 'center',
+    render: row => h(NSwitch, {
+      size: 'small',
+      'aria-label': row.customerName + ' 复制明细、转单号、DW 和 POD 文件名带关联单号',
+      value: row.copyRefShipmentNo,
+      loading: savingCopyPreference.value.has(row.id),
+      onUpdateValue: (value: boolean) => toggleCopyPreference(row, value),
+    }),
   },
   {
     title: 'VIP',
@@ -516,7 +545,7 @@ onMounted(async () => {
         flex-height
         class="min-h-0 flex-1"
         :bordered="false"
-        :scroll-x="756"
+        :scroll-x="910"
       />
       <div class="flex justify-end border-t border-[var(--color-border)] pt-2">
         <NPagination

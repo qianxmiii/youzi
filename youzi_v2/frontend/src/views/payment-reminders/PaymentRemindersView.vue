@@ -1237,7 +1237,10 @@ useWorkspaceRefresh(load)
         <NInput
           v-model:value="search"
           clearable
-          placeholder="搜索单号 / 货件号" title="运单号、客户单号、关联单号、货件号"
+          type="textarea"
+          :autosize="{ minRows: 1, maxRows: 3 }"
+          placeholder="运单号 / 关联单号 / 客户订单号 / 货件号"
+          title="支持部分匹配，可用逗号、分号、换行或 Excel 多列粘贴多个单号"
           class="payment-reminders-filter-search"
           size="small"
         />
@@ -1356,6 +1359,7 @@ useWorkspaceRefresh(load)
     </div>
 
     <ShipmentTrackingDrawer
+      @signed="load"
       v-model:show="trackingDrawerShow"
       :shipment="trackingDrawerShipment"
       :initial-tab="trackingDrawerTab"
@@ -1557,8 +1561,7 @@ useWorkspaceRefresh(load)
 }
 
 .payment-reminders-filter-search {
-  width: 11rem;
-  min-width: 9rem;
+  width: min(100%, 20rem);
 }
 
 .payment-reminders-tracking-btn:hover {

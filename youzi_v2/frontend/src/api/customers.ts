@@ -6,6 +6,7 @@ export interface Customer {
   id: string
   customerName: string
   customerLang: CustomerLang
+  copyRefShipmentNo: boolean
   isVip: boolean
   note: string
   shipmentCount: number
@@ -34,6 +35,7 @@ export type CustomerPatch = {
   isVip?: boolean
   note?: string
   customerLang?: CustomerLang
+  copyRefShipmentNo?: boolean
   settlementMethod?: string | null
   settlementDay?: number | null
 }

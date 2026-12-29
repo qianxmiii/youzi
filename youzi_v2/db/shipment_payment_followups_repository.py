@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 import sqlite3
 import uuid
 from datetime import date
@@ -243,11 +245,18 @@ class ShipmentPaymentFollowupsRepository:
                 params.append(sm)
 
         if search and search.strip():
-            q = f"%{search.strip()}%"
-            conditions.append(
-                "(s.shipment_no LIKE ? OR s.customer_no LIKE ? OR s.ref_shipment_no LIKE ? OR s.customer_shipment_id LIKE ?)"
-            )
-            params.extend([q, q, q, q])
+            # 保留客户单号内部空格，按字面匹配含 % 和 _ 的编号。多列命中只计一票。
+            terms = list(dict.fromkeys(
+                part.strip() for part in re.split(r"[,，;；、\r\n\t]+", search) if part.strip()
+            ))
+            conditions.append("""EXISTS (
+                SELECT 1 FROM json_each(?) AS term
+                WHERE instr(upper(s.shipment_no), upper(term.value)) > 0
+                   OR instr(upper(s.customer_no), upper(term.value)) > 0
+                   OR instr(upper(s.ref_shipment_no), upper(term.value)) > 0
+                   OR instr(upper(s.customer_shipment_id), upper(term.value)) > 0
+            )""")
+            params.append(json.dumps(terms, ensure_ascii=False))
 
         if channel_code and channel_code.strip():
             conditions.append("TRIM(s.channel_code) = ?")

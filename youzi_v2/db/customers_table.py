@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS {TABLE_NAME} (
     id TEXT PRIMARY KEY,
     customer_name TEXT NOT NULL,
     track_query_lang TEXT NOT NULL DEFAULT 'zh',
+    copy_ref_shipment_no INTEGER NOT NULL DEFAULT 0,
     is_vip INTEGER NOT NULL DEFAULT 0,
     note TEXT NOT NULL DEFAULT '',
     shipment_count INTEGER NOT NULL DEFAULT 0,
@@ -63,6 +64,8 @@ def _migrate_columns(conn: sqlite3.Connection) -> None:
         conn.execute(
             f"ALTER TABLE {TABLE_NAME} ADD COLUMN track_query_lang TEXT NOT NULL DEFAULT 'zh'"
         )
+    if "copy_ref_shipment_no" not in cols:
+        conn.execute(f"ALTER TABLE {TABLE_NAME} ADD COLUMN copy_ref_shipment_no INTEGER NOT NULL DEFAULT 0")
     if "settlement_method" not in cols:
         conn.execute(f"ALTER TABLE {TABLE_NAME} ADD COLUMN settlement_method TEXT")
     if "settlement_day" not in cols:

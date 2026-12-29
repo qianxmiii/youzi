@@ -113,6 +113,7 @@ python youzi_v2/scripts/sync_all_tracking_scheduled.py
   - **`dps_data_download`**（货箱）：exportBox；**POST** + `?ids=` 单个 waybillId；**单票**保存为 `{运单号}_data.ext`；**多票**各文件重命名后装入文件夹 `{N}票数据_{YYYYMMDDHHmmss}/`，压缩包名为 **`{N}票数据_{YYYYMMDDHHmmss}.zip`**
   - **`dps_mark_download`**（单个唛头）：**POST** + `?id=waybillId&type=2`（`type` 可在块内配置，默认 `2`）；**单票**用 DPS 原名（无则回退 `{运单号}_mark.ext`）
   - **`dps_batchmark_download`**（多个唛头）：**POST**，JSON body 为 waybillId **数组**；多票包名 `{YYYYMMDDHHmmss}.ext`
+  - **下载位置设置** 在 Chrome 或 Edge 通过 localhost 或 HTTPS 打开，选择「下载 → 下载位置设置」，可为箱单发票、进仓单、排仓单分别授权文件夹。批量唛头由浏览器下载 ZIP，不自动解压。进仓单 Excel 和 PDF 共用进仓单目录。浏览器在本地展开最多两层 ZIP，保留子目录，同名文件加序号。这三类单据支持 XLS、XLSX、PDF 和 CSV。累计解压超过 512 MiB、包含不支持的文件或写入失败时改为下载原文件，已写入的部分保留。各行可单独恢复浏览器下载，货箱不受影响。
   - **唛头（重命名）**：压缩包命名为 **`{N}票{M}件唛头_{YYYYMMDD}.zip`**（N 为票数，M 为件数合计）。包内文件按所选字段顺序与分隔符命名（如 `运单号-派送仓库-件数.pdf`），可按客户单号等字段分文件夹。普通「唛头」的多票压缩包使用 **`{N}票{M}件唛头_{YYYYMMDDHHmmss}.zip`**
   - **唛头（自生成）**：不请求 DPS；本地生成 102mm×102mm 多页 PDF（一页一件），条码为运单号+4 位箱序；多票包名 **`{N}票{M}件唛头(自生成)_{YYYYMMDDHHmmss}.zip`**；依赖 `reportlab`
   - **唛头（自生成·无条形码）**：使用 `markSelfNoBarcode` 导出类型，每件一页。文字连续排版并在 102 mm × 102 mm 标签内居中，文件名带「无条形码」标记。

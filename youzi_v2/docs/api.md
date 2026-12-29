@@ -105,9 +105,19 @@ curl -O -J "http://127.0.0.1:3001/api/v1/tools/image-link-zip/jobs/{jobId}/downl
 
 ## 运单 shipments
 
+### 承运商 POD
+
+单票详情的 `podSupported` 表示该承运商支持查询。仅对森磊（含备用接口）且当前明细状态为卡派已约仓（509 / TRUCK_DISPATCH_APPOINTED）或轨迹签收（601 / TRACK_SIGNED）的运单核查 POD，批量操作同样适用。打开这类运单的轨迹抽屉时自动核查链接，有链接才启用 POD 下载和预览。未上传或查询失败时可点击刷新图标重查。点击下载时，`GET /api/v1/shipments/{item_id}/pod` 按运单号实时查询 RTB56 主、备用接口，无需重新同步历史运单。仅返回与该票匹配的同站 PDF 附件，不保存链接或文件。未提供回单或不支持查询返回 404，超过 25 MB 返回 413，无法核实回单返回 502。
+
+在途运单的「POD 状态」筛选对应列表参数 `podStatus`，包含已签收运单及转运中已约仓或轨迹签收的运单。可选值为 `unknown`（未查询）、`missing`（匹配到运单且回单字段为空）、`available`（有可用格式的回单链接）、`failed`（核查或下载失败）、`unsupported`（暂不支持）。符合条件的森磊运单同步时复用已有返回数据，启动时不会扫描历史订单。状态与承运商代码一起保存，变更承运商后需重新查询。
+
+勾选运单，在「下载」菜单选择「POD 核查」调用 `POST /api/v1/shipments/{item_id}/pod/check`，只查链接，不下载 PDF。预览和下载会实时获取并验证文件。批量下载最多同时处理 3 票，ZIP 内按客户名称分文件夹，客户为空时归入「未填写客户」。文件按运单明细和客户关联单号偏好命名，仅打包成功文件。累计 PDF 超过 64 MiB 时分包，按分包按钮分别保存。
+
 ### DPS 订单签收
 
 `POST /api/v1/shipments/sign` 接收 `ids` 数组（1 至 50 个本地运单 ID）。仅允许转运中的订单，缺少或重复 DPS ID 时整批不提交。使用根级 DPS 授权及 `dps_updateOrderStatus.url`、`method`（默认 PUT），按字符串数组 `commerceWaybillIds` 一次提交，状态固定为 `"3"`。DPS 确认成功并写入本地状态后，按本批运单号刷新一次内部路由，沿用明细状态和轨迹时间回写规则。返回签收数量 `count` 和成功读取非空路由的数量 `routesRefreshed`，后者包含无变化的运单，不保证新节点已由 DPS 返回。刷新失败不撤销或重试签收。签收结果不明确时应先核对 DPS 再更新所选运单。
+
+轨迹抽屉新增签收节点后可在单票签收请求附带 `signedRoute`（`waybillId`、`nodeTime`、`nodeDesc`）。签收前须在 DPS 确认该手工节点。签收后按节点 ID 比对，仅在保留原节点且唯一新增 601 为最新签收、描述完全等于 `Your goods have been signed for`、节点时间与创建时间相同且在请求前后两分钟容差内（北京时间）时调用 `dps_deleteRouteByID`。删除后回读验证，返回 `autoRouteCleanup` 为 `deleted` 或 `unverified`。未确认清理不影响已完成的签收。
 
 前缀：`/api/v1/shipments`
 
@@ -138,11 +148,14 @@ curl -O -J "http://127.0.0.1:3001/api/v1/tools/image-link-zip/jobs/{jobId}/downl
 | POST | `/import` | Excel 导入 |
 | POST | `/sync-tracking` | 同步内部轨迹（完成后自动评估相关分组提醒，见响应 `groupAlertsCreated`） |
 | POST | `/sync-carrier-tracking` | 同步承运商轨迹（同上）。仅使用运单承运商字段匹配，未填承运商或承运商为整柜时计为跳过 |
+| POST | `/batch-create-preview` | 批量新增预览。提交 `shipmentNos`，去重后最多 200 票，仅返回本地已存在的运单号，不请求 DPS |
+| POST | `/batch-create` | 每批最多 50 票，按 `shipmentNos` 复查本地后向 DPS 查询缺失运单，仅新增精确匹配的记录。逐票返回 `shipmentNo`、`kind`（created / existing / failed）和 `message` |
 | POST | `/sync-from-dps` | 按运单号从 DPS `shipment_queryByOrder` 拉取并 upsert（body: `shipmentNos`，最多 200）。同时写入应收 `receivable`、应付 `proRecCharge`、利润 `profit`（均为人民币）和利润率 `profitRate` |
 | POST | `/sync-preport-from-dps` | 港前全部更新：已下单、提货中、已入仓（不含已取消），按运单号走同一 `shipment_queryByOrder` 写入；无 body |
 | POST | `/sync-today-from-dps` | 港前「同步今天」：当天 00:00:00–23:59:59，依次同步提货中、已入仓（均 `orderTimeStart`/`orderTimeEnd`）；一步失败仍继续；无 body |
 | POST | `/sync-today-transit-from-dps` | 在途/港后「同步今天」：当天发运时间（`transitTimeDateRange[0]`/`[1]`），仅 `shipment_queryByPerson` 在途；无 body |
 | POST | `/download-dps-cargo-data` | DPS 货箱（`dps_data_download`）；body: 本地运单 `ids`，最多 50；单票 `{运单号}_data.ext`，多票 `{N}票数据_{YYYYMMDDHHmmss}.zip`（内含同名文件夹与各票 `_data` 文件） |
+| GET / PUT | `/shipments/mark-rename-rules` | 唛头命名规则保存在共享数据库。提交读取到的 revision 和完整 rules 列表，每项包含 name、fields、separator、folder、countryLang。版本冲突返回 409。默认规则名仅保存在当前浏览器。 |
 | POST | `/dps-export-jobs` | 异步 DPS 导出（body: `exportType`、`ids`、可选 `splitSpec`；`exportType=markRename` 另需 `renameFields`、`renameSeparator`）。唛头（重命名）逐票下载，文件名按字段顺序拼接，空字段跳过；`addressCode` 为空时回退邮编；可选 `renameFolder`（如 `customerNo`）把相同值放进同一目录；`renameCountryLang`=`en`（默认国家码缩写如 AU）/`zh`（中文名）控制国家字段。单票且未选文件夹时直接下载该文件名，否则 zip `{N}票{M}件唛头_{YYYYMMDD}.zip`（M 为成功下载票的件数合计）。例：`shipmentNo`+`addressCode`+`ctns`、分隔符 `-` → `运单号-派送仓库或邮编-件数.pdf`。`exportType=markSelf`（唛头自生成）不调 DPS：按件数生成本地 102mm×102mm PDF（渠道英文名 / 运单号 / 客户单号 / Code128=运单号+4位箱序 / `PKG:i/N` / 国家码 / 邮编 / `MADE IN CHINA`）；单票 `{运单号}.pdf`，多票 `{N}票{M}件唛头(自生成)_{时间}.zip`。返回 `jobId`，轮询 `GET /dps-export-jobs/{id}`，完成后 `GET …/download` |
 | GET | `/dps-export-jobs/{job_id}` | 导出进度 `{ progress, message, done, failed }` |
 | GET | `/dps-export-jobs/{job_id}/download` | 导出完成后的文件 |
@@ -153,7 +166,7 @@ curl -O -J "http://127.0.0.1:3001/api/v1/tools/image-link-zip/jobs/{jobId}/downl
 | POST | `/receive-warehouse-entry-preview` | 进仓单预览：收货仓键、`config.dps_warehouse` 收货地址文案（勾选运单须同一收货仓） |
 | POST | `/download-dps-warehouse-entry` | 进仓单（`warehouse_entry_template.xlsx` 模板填充 + `dps_warehouse` 收货地址）；**`{N}票进仓单_{YYYYMMDD}.xlsx`** |
 | POST | `/download-dps-warehouse-entry-pdf` | 进仓单 PDF（先按模板生成 xlsx 再转 PDF，与 Excel 下载版式一致）；**`{N}票进仓单_{YYYYMMDD}.pdf`**；无 Excel/LibreOffice 转换能力时 503 |
-| POST | `/sync-route-status-from-dps` | 按 `waybillId` 查询 DPS 明细，同步运单明细状态及内部轨迹。批量同步跳过已签收和已取消运单，可指定运单补查（最多 200 票） |
+| POST | `/sync-route-status-from-dps` | 按 `waybillId` 查询 DPS 明细，同步运单明细状态及内部轨迹。省略或传空 `shipmentNos` 时执行全量同步，跳过已签收和已取消运单。指定单号补查时最多 200 票，`routeIssues` 返回需核对的单号及原因 |
 | GET | `/tracking-freshness-stats` | 轨迹新鲜度统计；含 `missingAmazonRefs`（转运中、派送仓库恰好 4 位，且货件号或亚马逊预约号为空或仅为 `1` 的票数） |
 | GET | `/tracking-sync/daily-stats` | 日同步统计 |
 | POST | `/exceptions/open` | 开启异常 |
@@ -209,6 +222,8 @@ curl -O -J "http://127.0.0.1:3001/api/v1/tools/image-link-zip/jobs/{jobId}/downl
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | GET | `/api/v1/shipment-sla-alerts` | 预警列表（`scope=todo` 默认待办：未签收且 open/acknowledged，**按运单合并只保留最严重一条**；已跟进整组排最后，组内按严重度；`scope=all` 含历史且逐条，同样已跟进在后；筛选见 `riskLevel` / `alertType`、`exceptionPhase`（`pre_port` 港前 / `post_port` 港后，港后含仅时效预警无人工异常码的单）等） |
+| GET | `/api/v1/shipment-sla-alerts?export=true` | 按列表条件导出全部命中的 Excel 记录。列表和导出共用 countryCode、customer、可重复的 channelCode 参数，导出忽略分页。 |
+| POST | `/api/v1/shipment-sla-alerts/manual-exceptions/export` | 请求体为筛选后的运单 ID 数组，按传入顺序导出仍有效的人工异常。 |
 | GET | `/api/v1/shipment-sla-alerts/summary` | 工作台摘要计数（`pendingOpen` 按运单号去重） |
 | GET | `/api/v1/shipment-sla-alerts/todo-notifications` | 顶栏待办（已超时/严重超时且 open；按运单合并，`pendingCount` 按运单去重；项含 `alertTypes` / `relatedAlertIds`） |
 | POST | `/api/v1/shipment-sla-alerts/evaluate` | 手动触发扫描（含孤儿清理、重绑、同单同类型去重） |
@@ -293,7 +308,7 @@ curl -X POST "http://127.0.0.1:3001/api/v1/vessel-schedules/import" -F "file=@�
 
 | 前缀 | 说明 |
 |------|------|
-| `/api/v1/customers` | CRUD + `sync-from-shipments`；`PATCH` 支持 `customerName` + `updateShipments` 批量改运单客户字段，同时更新客户地址簿里的同一客户名；`GET /export` 导出 Excel（`search`、`vipOnly`，上限 10000 条） |
+| `/api/v1/customers` | CRUD + `sync-from-shipments`；`PATCH` 支持 `copyRefShipmentNo` 设置客户复制明细偏好（默认关闭），运单列表同步返回该字段。`PATCH` 支持 `customerName` + `updateShipments` 批量改运单客户字段，同时更新客户地址簿里的同一客户名；`GET /export` 导出 Excel（`search`、`vipOnly`，上限 10000 条） |
 | `/api/v1/customer-addresses` | 客户地址簿。见下一节 |
 | `/api/v1/channels` | CRUD + `seed-defaults`（清空后全量导入渠道清单）、`/meta`；字段含 `dpsChannelName`（DPS cnName）；`PATCH` 可改 `code`，同步更新运单 `channel_code` |
 

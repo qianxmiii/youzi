@@ -26,7 +26,7 @@
 | --- | --- | --- |
 | 工具中心 | `/tools` | 按分类浏览、搜索和进入工具 |
 | 标签图片打包 | `/tools/image-link-zip` | 从 Excel 指定列读取图片链接并下载为 ZIP；通过工具中心卡片进入 |
-| 运单文件重命名 | `/tools/shipment-file-rename` | 按 Excel 运单号/国家/仓库代码/件数重命名本地文件；见 `shipment-file-rename-design.md` |
+| 运单文件重命名 | `/tools/shipment-file-rename` | 按本地运单明细重命名 POD 或按 Excel 映射改名，见 `shipment-file-rename-design.md` |
 | 箱单转产品导入 | `/tools/product-import` | 箱单发票 → 产品导入模版；见 `product-import-design.md` |
 
 ### 2.2 工具中心页面

@@ -400,7 +400,7 @@ today > delivered_time:
 结算方式
 提醒类型
 跟进状态
-搜索运单号 / 客户单号 / 货件号
+搜索运单号 / 关联单号 / 客户订单号 / 货件号
 装载类型（默认拼箱，可选整柜或全部装载）
 ```
 
@@ -526,7 +526,7 @@ GET /api/v1/shipments/payment-reminders
 | `settlementMethod` | 结算方式 |
 | `reminderType` | 提醒类型 |
 | `followupStatus` | `unfollowed` / `followed` |
-| `search` | 运单号、客户单号、货件号 |
+| `search` | 运单号、关联单号、客户订单号、货件号。支持部分匹配，多个单号以逗号、分号、顿号、换行或制表符分隔，任一命中即展示，同票只计一次 |
 | `fclOnly` | 默认 `false` 排除整柜；`true` 仅整柜（渠道 `FC-整柜` 或承运商整柜） |
 | `limit` | 分页 |
 | `offset` | 分页 |

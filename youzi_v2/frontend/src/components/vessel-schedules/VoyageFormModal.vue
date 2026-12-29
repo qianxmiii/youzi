@@ -31,6 +31,7 @@ const props = defineProps<{
   initial: VesselVoyageDetail | null
   submitting?: boolean
   requirePortPair?: boolean
+  initialVesselName?: string
 }>()
 
 const emit = defineEmits<{
@@ -72,7 +73,8 @@ const activeProvider = computed(() =>
 )
 
 const carrierVesselSearchEnabled = computed(
-  () => Boolean(activeProvider.value?.features?.vesselSearch),
+  () => Boolean(activeProvider.value?.features?.vesselSearch)
+    && !(props.mode === 'create' && props.initialVesselName && shippingCompany.value === 'COSCO'),
 )
 
 onMounted(async () => {
@@ -114,10 +116,11 @@ function resetForm() {
       atd: parseTs(pc.atd),
     }))
   } else {
-    vesselName.value = ''
+    vesselName.value = props.initialVesselName ?? ''
+    fetchPeriod.value = 90
     voyageNo.value = ''
     vesselCode.value = ''
-    shippingCompany.value = ''
+    shippingCompany.value = 'COSCO'
     vesselVoyage.value = ''
     notes.value = ''
     portCalls.value = Array.from({ length: props.requirePortPair ? 2 : 1 }, (_, index) => ({

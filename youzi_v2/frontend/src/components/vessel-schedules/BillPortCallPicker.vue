@@ -4,6 +4,7 @@ import { ChevronDown } from 'lucide-vue-next'
 import { NButton, NTag } from 'naive-ui'
 import { ICON_STROKE } from '@/constants/icons'
 import type { VoyagePortCall } from '@/types/vesselSchedule'
+import { formatPortCallTime as dateText } from '@/utils/vesselVoyageDisplay'
 
 const props = defineProps<{ ports: VoyagePortCall[]; disabled?: boolean }>()
 const originId = defineModel<string | null>('originId', { required: true })
@@ -15,7 +16,6 @@ const origin = computed(() => portsBySequence.value.find(port => port.id === ori
 const destination = computed(() => portsBySequence.value.find(port => port.id === destinationId.value))
 const hasRoute = computed(() => new Set(portsBySequence.value.map(port => port.sequence)).size > 1)
 
-const dateText = (value?: string | null) => value?.slice(0, 10) || '—'
 const portName = (port: VoyagePortCall) => port.portCnname || port.portName
 
 function selectable(port: VoyagePortCall) {
@@ -78,11 +78,11 @@ function selectPort(port: VoyagePortCall) {
                 </div>
               </td>
               <td class="px-2 py-1.5 tabular-nums">
-                <span class="whitespace-nowrap">{{ dateText(port.ata || port.eta) }}</span>
+                <span class="whitespace-pre-line tabular-nums">{{ dateText(port.ata || port.eta, true) }}</span>
                 <span v-if="!port.ata && port.eta" class="ml-1 whitespace-nowrap text-xs text-[var(--color-muted)]">预计</span>
               </td>
               <td class="px-2 py-1.5 tabular-nums">
-                <span class="whitespace-nowrap">{{ dateText(port.atd || port.etd) }}</span>
+                <span class="whitespace-pre-line tabular-nums">{{ dateText(port.atd || port.etd, true) }}</span>
                 <span v-if="!port.atd && port.etd" class="ml-1 whitespace-nowrap text-xs text-[var(--color-muted)]">预计</span>
               </td>
               <td class="px-1 py-1.5">

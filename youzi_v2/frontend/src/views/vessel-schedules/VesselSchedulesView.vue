@@ -35,12 +35,14 @@ import {
   listMaritimeScheduleProviders,
   listVesselSchedules,
   listVoyageShipments,
+  searchCarrierVessels,
   syncAllExternalVesselSchedules,
   syncExternalVesselSchedule,
   updateVesselSchedule,
   vesselScheduleTemplateUrl,
 } from '@/api/vesselSchedules'
 import type {
+  CarrierVesselOption,
   MaritimeScheduleProviderInfo,
   MaritimeStatus,
   VesselVoyageDetail,
@@ -51,6 +53,7 @@ import type {
 import { MARITIME_STATUS_OPTIONS, maritimeStatusTagType } from '@/types/vesselSchedule'
 import { apiErrorMessage } from '@/utils/apiError'
 import { formatPortDisplay } from '@/utils/portDisplay'
+import { VESSEL_SEARCH_MIN_PREFIX_LEN } from '@/utils/carrierVesselSearchCache'
 import { resolveVesselName, resolveVoyageNo } from '@/utils/vesselVoyageDisplay'
 
 const message = useMessage()
@@ -99,6 +102,51 @@ const syncProvider = computed(() =>
 
 const syncVesselSearchEnabled = computed(() => Boolean(syncProvider.value?.features?.vesselSearch))
 
+const newVesselName = ref('')
+const vesselQuery = ref('')
+const vesselMenuOpen = ref(false)
+const lookingUp = ref(false)
+const candidates = ref<CarrierVesselOption[]>([])
+const candidateShow = ref(false)
+
+function normalizeName(name: string) {
+  return name.trim().replace(/\s+/g, ' ').toUpperCase()
+}
+
+async function addFromSearch(name: string) {
+  if (!name || lookingUp.value || scheduleSyncing.value) return
+  if (name.length < VESSEL_SEARCH_MIN_PREFIX_LEN) {
+    message.warning('请至少输入 ' + VESSEL_SEARCH_MIN_PREFIX_LEN + ' 个字符')
+    return
+  }
+  vesselMenuOpen.value = false
+  vesselQuery.value = ''
+  lookingUp.value = true
+  try {
+    const { items } = await searchCarrierVessels('COSCO', name)
+    const valid = [...new Map(items.filter(item => item.vesselCode?.trim()).map(item => [item.vesselCode, item])).values()]
+    const exact = valid.filter(item => normalizeName(item.vesselName) === name)
+    if (exact.length === 1) {
+      await quickSync(exact[0])
+    } else if (valid.length) {
+      candidates.value = exact.length ? exact : valid
+      candidateShow.value = true
+    } else {
+      message.info('未查到船舶代码，可手动补充航次')
+      openCreate(name)
+    }
+  } catch (e) {
+    message.error(carrierVisible.value ? apiErrorMessage(e, '船名查询失败') : '船名查询失败')
+  } finally {
+    lookingUp.value = false
+  }
+}
+
+async function quickSync(item: CarrierVesselOption) {
+  if (scheduleSyncing.value) return
+  if (await syncSchedule('COSCO', item.vesselCode, 90)) candidateShow.value = false
+}
+
 const vesselNameOptions = computed(() => {
   const names = new Set<string>()
   for (const v of voyages.value) {
@@ -143,10 +191,14 @@ function syncVesselNameFromSelectedId() {
 
 const summary = computed(() => detail.value?.shipmentSummary)
 
-async function loadVoyages() {
+async function loadVoyages(preferred?: VesselVoyageDetail) {
   loading.value = true
   try {
     const res = await listVesselSchedules({ search: search.value.trim() || undefined, limit: 200 })
+    if (preferred) {
+      voyages.value = res.items.some(v => v.id === preferred.id) ? res.items : [preferred, ...res.items]
+      return
+    }
     const current = detail.value
     voyages.value = current && route.query.voyageId === current.id && !res.items.some(voyage => voyage.id === current.id)
       ? [current, ...res.items] : res.items
@@ -314,7 +366,8 @@ watch(statusFilter, () => {
   loadShipments()
 })
 
-function openCreate() {
+function openCreate(name = '') {
+  newVesselName.value = name
   modalMode.value = 'create'
   modalShow.value = true
 }
@@ -436,20 +489,32 @@ async function handleScheduleSync() {
     message.warning('请输入船舶代码')
     return
   }
+  if (await syncSchedule(company, code, syncPeriod.value)) {
+    syncVesselCode.value = ''
+    syncModalShow.value = false
+  }
+}
+
+async function syncSchedule(company: string, code: string, period: number) {
+  if (scheduleSyncing.value) return false
   scheduleSyncing.value = true
   try {
-    const res = await syncExternalVesselSchedule(company, code, syncPeriod.value)
+    const res = await syncExternalVesselSchedule(company, code, period)
     const label =
       scheduleProviders.value.find((p) => p.shippingCompany === company)?.label || company
     message.success(res.created ? `已从 ${displayCarrier(label)} 新建航次` : `已从 ${displayCarrier(label)} 更新航次`)
+    clearRouteSelection()
+    search.value = ''
+    tableFilter.value = ''
+    const same = selectedId.value === res.voyage.id
+    voyages.value = [res.voyage, ...voyages.value.filter(v => v.id !== res.voyage.id)]
     selectedId.value = res.voyage.id
     selectedVesselName.value = resolveVesselName(res.voyage)
-    syncVesselCode.value = ''
-    syncModalShow.value = false
-    await loadVoyages()
-    await loadDetail()
+    await Promise.all([loadVoyages(res.voyage), same ? loadDetail() : undefined])
+    return true
   } catch (e) {
     message.error(carrierVisible.value && e instanceof Error ? e.message : '船期同步失败')
+    return false
   } finally {
     scheduleSyncing.value = false
   }
@@ -632,9 +697,21 @@ useWorkspaceRefresh(handleRefresh)
             filterable
             clearable
             placeholder="选择船名"
-            :loading="loading"
+            :loading="loading || lookingUp || scheduleSyncing"
+            :disabled="lookingUp || scheduleSyncing"
+            @search="value => vesselQuery = normalizeName(value)"
+            :show="vesselMenuOpen"
+            @update:show="show => { vesselMenuOpen = show; if (!show) vesselQuery = '' }"
             @update:value="clearRouteSelection"
-          />
+          >
+            <template #empty>
+              <NButton v-if="vesselQuery && !loading" text type="primary" size="small"
+                @mousedown.prevent @click="addFromSearch(vesselQuery)">
+                ＋ 新增 {{ vesselQuery }} · {{ displayCarrier('COSCO') }} 90 天
+              </NButton>
+              <span v-else>{{ loading ? '加载中…' : '暂无航次' }}</span>
+            </template>
+          </NSelect>
         </label>
         <label class="vessel-schedules-filter__field">
           <span class="vessel-schedules-filter__label">航次</span>
@@ -666,7 +743,7 @@ useWorkspaceRefresh(handleRefresh)
             v-model:value="search"
             placeholder="船名 / 航次 / 船名航次 / 船舶代码"
             clearable
-            @keyup.enter="loadVoyages"
+            @keyup.enter="loadVoyages()"
           />
         </label>
       </div>
@@ -765,7 +842,19 @@ useWorkspaceRefresh(handleRefresh)
       暂无航次，请通过「更多」新建或导入 Excel
     </div>
 
+    <NModal v-model:show="candidateShow" preset="card" class="max-w-lg"
+      :title="'选择船舶 · ' + displayCarrier('COSCO') + ' 90 天'"
+      :mask-closable="!scheduleSyncing" :closable="!scheduleSyncing" :close-on-esc="!scheduleSyncing">
+      <div class="flex max-h-[55vh] flex-col gap-1 overflow-auto">
+        <NButton v-for="item in candidates" :key="item.vesselCode" quaternary block
+          :disabled="scheduleSyncing" @click="quickSync(item)">
+          {{ item.vesselName }} · {{ item.vesselCode }}
+        </NButton>
+      </div>
+    </NModal>
+
     <VoyageFormModal
+      :initial-vessel-name="newVesselName"
       v-model:show="modalShow"
       :mode="modalMode"
       :initial="modalMode === 'edit' ? detail : null"

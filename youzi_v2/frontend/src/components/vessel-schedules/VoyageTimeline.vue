@@ -7,7 +7,7 @@ import { useRouter } from 'vue-router'
 import TableActionIcon from '@/components/common/TableActionIcon.vue'
 import { subscribePortCall, unsubscribePortCall } from '@/api/vesselSchedules'
 import type { MaritimeStatus, VoyagePortCall } from '@/types/vesselSchedule'
-import { formatDateYmd } from '@/utils/formatDateTime'
+import { formatPortCallTime } from '@/utils/vesselVoyageDisplay'
 import { formatPortDisplay } from '@/utils/portDisplay'
 
 const props = defineProps<{
@@ -30,14 +30,14 @@ const tableWrap = ref<HTMLElement | null>(null)
 
 type TimeField = 'eta' | 'ata' | 'etd' | 'atd'
 
-const STATUS_EN: Partial<Record<MaritimeStatus, string>> = {
-  departed: 'Departed',
-  arrived: 'Arrived',
-  arriving_soon: 'Arriving soon',
-  departing_soon: 'Departing soon',
-  in_transit: 'In transit',
-  planned: 'Planned',
-  unknown: 'Pending',
+const STATUS_ZH: Partial<Record<MaritimeStatus, string>> = {
+  departed: '已离港',
+  arrived: '已到港',
+  arriving_soon: '即将到港',
+  departing_soon: '即将离港',
+  in_transit: '航行中',
+  planned: '计划中',
+  unknown: '待确认',
 }
 
 const filteredPortCalls = computed(() => {
@@ -50,7 +50,7 @@ const filteredPortCalls = computed(() => {
     const port = formatPortDisplay(pc).toLowerCase()
     const status = (pc.statusLabel || pc.status || '').toLowerCase()
     const code = (pc.portCode || '').toLowerCase()
-    return port.includes(q) || status.includes(q) || code.includes(q)
+    return port.includes(q) || status.includes(q) || statusLabel(pc).includes(q) || code.includes(q)
   })
 })
 
@@ -64,14 +64,10 @@ watch([() => props.selectedPortCallId, filteredPortCalls, tableWrap], () => {
   if (!row) return
   const bounds = wrap.getBoundingClientRect()
   const selected = row.getBoundingClientRect()
+  const top = bounds.top + (wrap.querySelector('thead')?.offsetHeight ?? 0)
   if (selected.bottom > bounds.bottom) wrap.scrollTop += selected.bottom - bounds.bottom
-  else if (selected.top < bounds.top) wrap.scrollTop += selected.top - bounds.top
+  else if (selected.top < top) wrap.scrollTop += selected.top - top
 }, { flush: 'post' })
-
-const rangeLabel = computed(() => {
-  if (!totalPorts.value) return '共 0 个挂靠港'
-  return `共 ${totalPorts.value} 个挂靠港，可在列表内滚动查看`
-})
 
 function timeFieldValue(pc: VoyagePortCall, field: TimeField): string | null | undefined {
   return pc[field]
@@ -86,7 +82,7 @@ function shouldHighlightTimeField(pc: VoyagePortCall, field: TimeField): boolean
 }
 
 function displayTime(value: string | null | undefined): string {
-  return formatDateYmd(value)
+  return formatPortCallTime(value, true)
 }
 
 function previousTimeText(pc: VoyagePortCall, field: TimeField): string | null {
@@ -100,11 +96,11 @@ function previousTimeText(pc: VoyagePortCall, field: TimeField): string | null {
     prev = pc.timePreviousValues?.[field]
   }
   if (!prev) return null
-  return formatDateYmd(prev)
+  return displayTime(prev)
 }
 
 function statusLabel(pc: VoyagePortCall): string {
-  if (pc.status && STATUS_EN[pc.status]) return STATUS_EN[pc.status]!
+  if (pc.status && STATUS_ZH[pc.status]) return STATUS_ZH[pc.status]!
   return pc.statusLabel || '—'
 }
 
@@ -132,11 +128,6 @@ function portPrimaryName(pc: VoyagePortCall): string {
   const en = (pc.portNameEn || '').trim()
   const cn = (pc.portCnname || '').trim()
   return en || cn || (pc.portName || '').trim() || '—'
-}
-
-function portMetaLine(pc: VoyagePortCall): string {
-  const code = (pc.portCode || '').trim()
-  return code ? `${code} · #${pc.sequence}` : `#${pc.sequence}`
 }
 
 async function toggleSubscribe(pc: VoyagePortCall) {
@@ -172,25 +163,17 @@ function openRelatedShipments() {
 
 <template>
   <article class="voyage-timeline panel">
-    <header class="voyage-timeline__head">
-      <h2 class="voyage-timeline__title">PORT SCHEDULE TIMELINE</h2>
-      <span class="voyage-timeline__legend">
-        <span class="voyage-timeline__legend-dot" aria-hidden="true" />
-        Delayed/Updated
-      </span>
-    </header>
-
     <div ref="tableWrap" class="voyage-timeline__table-wrap scrollbar-visible">
       <table class="voyage-timeline__table">
         <thead>
           <tr>
-            <th>PORT <span class="voyage-timeline__th-sub">挂港</span></th>
+            <th>挂靠港 <span class="port-count">{{ totalPorts }}</span></th>
             <th>ETA <span class="voyage-timeline__th-sub">预计到港</span></th>
             <th>ATA <span class="voyage-timeline__th-sub">实际到港</span></th>
             <th>ETD <span class="voyage-timeline__th-sub">预计离港</span></th>
             <th>ATD <span class="voyage-timeline__th-sub">实际离港</span></th>
-            <th>STATUS</th>
-            <th class="voyage-timeline__th-actions">ACTIONS</th>
+            <th>状态</th>
+            <th class="voyage-timeline__th-actions">操作</th>
           </tr>
         </thead>
         <tbody>
@@ -203,16 +186,9 @@ function openRelatedShipments() {
           >
             <td class="voyage-timeline__port">
               <div class="voyage-timeline__port-inner">
-                <div class="voyage-timeline__rail-col" aria-hidden="true">
-                  <span
-                    class="voyage-timeline__rail-dot"
-                    :class="{ 'voyage-timeline__rail-dot--done': isPortCompleted(pc) }"
-                  />
-                </div>
-                <div class="voyage-timeline__port-text">
-                  <p class="voyage-timeline__port-name">{{ portPrimaryName(pc) }}</p>
-                  <p class="voyage-timeline__port-meta">{{ portMetaLine(pc) }}</p>
-                </div>
+                <span class="port-index" :class="{ done: isPortCompleted(pc) }">{{ pc.sequence }}</span>
+                <span class="port-name" :title="formatPortDisplay(pc)">{{ portPrimaryName(pc) }}</span>
+                <span v-if="pc.portCode" class="port-code">{{ pc.portCode }}</span>
               </div>
             </td>
             <td>
@@ -309,72 +285,29 @@ function openRelatedShipments() {
       </table>
     </div>
 
-    <footer v-if="totalPorts > 0" class="voyage-timeline__foot">
-      <p class="voyage-timeline__range">{{ rangeLabel }}</p>
-    </footer>
   </article>
 </template>
 
 <style scoped>
 .voyage-timeline {
+  flex: none;
   padding: 0;
-  overflow: visible;
-  transition:
-    border-color 0.15s ease,
-    box-shadow 0.15s ease;
+  overflow: hidden;
 }
-
-.voyage-timeline:hover {
-  border-color: var(--color-border);
-  box-shadow: 0 2px 12px rgb(24 24 27 / 0.06);
+.port-count {
+  margin-left: .25rem;
+  color: var(--color-accent-text);
+  font-variant-numeric: tabular-nums;
 }
-
-[data-theme='dark'] .voyage-timeline:hover {
-  box-shadow: 0 2px 14px rgb(0 0 0 / 0.22);
-}
-
-.voyage-timeline__head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  padding: 1rem 1.25rem;
-  border-bottom: 1px solid var(--color-list-divider);
-}
-
-.voyage-timeline__title {
-  margin: 0;
-  font-size: 0.6875rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  color: var(--color-fg-secondary);
-}
-
-.voyage-timeline__legend {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  font-size: 0.75rem;
-  color: var(--color-muted);
-}
-
-.voyage-timeline__legend-dot {
-  width: 0.5rem;
-  height: 0.5rem;
-  border-radius: 9999px;
-  background: rgb(251 146 60);
-}
-
 .voyage-timeline__table-wrap {
-  max-height: min(28rem, calc(100vh - 16rem));
+  max-height: clamp(13rem, 48vh, 34rem);
   overflow: auto;
   scrollbar-gutter: stable;
 }
 
 .voyage-timeline__table {
   width: 100%;
-  min-width: 56rem;
+  min-width: 52rem;
   border-collapse: collapse;
   font-size: 0.8125rem;
 }
@@ -383,9 +316,9 @@ function openRelatedShipments() {
   position: sticky;
   top: 0;
   z-index: 2;
-  padding: 0.625rem 1rem;
+  padding: .5rem .75rem;
   text-align: left;
-  font-size: 0.625rem;
+  font-size: .75rem;
   font-weight: 700;
   letter-spacing: 0.04em;
   color: var(--color-muted);
@@ -401,7 +334,7 @@ function openRelatedShipments() {
   opacity: 0.85;
 }
 
-.voyage-timeline__th-actions {
+.voyage-timeline__table thead .voyage-timeline__th-actions {
   text-align: right;
 }
 
@@ -409,6 +342,9 @@ function openRelatedShipments() {
   border-bottom: 1px solid var(--color-list-divider);
 }
 
+.voyage-timeline__row:not(.voyage-timeline__row--selected):hover {
+  background: var(--color-btn-ghost-bg);
+}
 .voyage-timeline__row--selected {
   background: color-mix(in srgb, var(--color-accent-text) 10%, var(--color-panel));
 }
@@ -417,96 +353,61 @@ function openRelatedShipments() {
   border-bottom: none;
 }
 
-.voyage-timeline__port {
-  padding: 0.875rem 1rem;
-  vertical-align: top;
+.voyage-timeline__table tbody td {
+  padding: .375rem .75rem;
+  vertical-align: middle;
+  color: var(--color-fg);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
-
+.voyage-timeline__port { position: relative; }
 .voyage-timeline__port-inner {
   display: flex;
-  align-items: stretch;
-  gap: 0.75rem;
-  min-height: 3rem;
+  align-items: center;
+  gap: .55rem;
 }
-
-.voyage-timeline__rail-col {
-  position: relative;
-  width: 1.25rem;
-  flex-shrink: 0;
-  align-self: stretch;
-}
-
-/* 竖线贯穿整行，与上下行在单元格边界处衔接成连续时间轴 */
-.voyage-timeline__rail-col::before {
+.voyage-timeline__port::before {
   content: '';
   position: absolute;
-  left: 50%;
   top: 0;
-  bottom: 0;
-  width: 2px;
-  transform: translateX(-50%);
+  bottom: -1px;
+  left: 1.4375rem;
+  width: 1px;
   background: var(--color-list-divider);
 }
-
-.voyage-timeline__row:first-child .voyage-timeline__rail-col::before {
-  top: 1rem;
+tr:first-child .voyage-timeline__port::before { top: 50%; }
+tr:last-child .voyage-timeline__port::before { bottom: 50%; }
+.port-index {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 1.375rem;
+  height: 1.375rem;
+  border-radius: 50%;
+  border: 1px solid var(--color-border);
+  background: var(--color-panel);
+  color: var(--color-fg-secondary);
+  font-size: .6875rem;
 }
-
-.voyage-timeline__row:last-child .voyage-timeline__rail-col::before {
-  bottom: calc(100% - 1rem);
-}
-
-.voyage-timeline__row:not(:last-child) .voyage-timeline__rail-col::before {
-  bottom: -1px;
-}
-
-.voyage-timeline__row:only-child .voyage-timeline__rail-col::before {
-  display: none;
-}
-
-.voyage-timeline__rail-dot {
-  position: absolute;
-  left: 50%;
-  top: 1rem;
-  z-index: 1;
-  width: 0.625rem;
-  height: 0.625rem;
-  border-radius: 9999px;
-  border: 2px solid var(--color-panel);
-  background: var(--color-muted);
-  transform: translate(-50%, -50%);
-  flex-shrink: 0;
-}
-
-.voyage-timeline__port-text {
-  flex: 1;
-  min-width: 0;
-  padding-top: 0.375rem;
-  padding-bottom: 0.375rem;
-}
-
-.voyage-timeline__rail-dot--done {
-  background: var(--color-accent-text);
-  box-shadow: 0 0 0 2px rgb(70 72 212 / 0.2);
-}
-
-.voyage-timeline__port-name {
-  margin: 0;
-  font-size: 0.875rem;
+.port-index.done {
+  color: var(--color-accent-text);
+  border-color: transparent;
+  background: color-mix(in srgb, var(--color-accent-text) 12%, var(--color-panel));
   font-weight: 600;
-  color: var(--color-fg-emphasis);
 }
-
-.voyage-timeline__port-meta {
-  margin: 0.125rem 0 0;
-  font-size: 0.6875rem;
-  color: var(--color-muted);
+.port-name {
+  max-width: clamp(10rem, 20vw, 24rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
 }
+.port-code { color: var(--color-muted); font-size: .6875rem; }
+.voyage-status { white-space: nowrap; }
 
-.voyage-timeline__table tbody td {
-  padding: 0.875rem 1rem;
-  vertical-align: top;
-  color: var(--color-fg);
+.voyage-time {
+  white-space: pre-line;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
 }
 
 .voyage-time__current {
@@ -526,7 +427,7 @@ function openRelatedShipments() {
 .voyage-time__prev {
   display: block;
   margin-top: 0.125rem;
-  font-size: 0.625rem;
+  font-size: .75rem;
   color: rgb(234 88 12 / 0.85);
   text-decoration: line-through;
 }
@@ -609,23 +510,6 @@ function openRelatedShipments() {
   padding: 2.5rem 1rem;
   text-align: center;
   color: var(--color-muted);
-}
-
-.voyage-timeline__foot {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.75rem;
-  padding: 0.75rem 1.25rem;
-  background: rgb(70 72 212 / 0.04);
-  border-top: 1px solid var(--color-list-divider);
-}
-
-.voyage-timeline__range {
-  margin: 0;
-  font-size: 0.75rem;
-  color: var(--color-fg-secondary);
 }
 
 [data-theme='dark'] .voyage-status--success {

@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { useWorkspaceRefresh } from '@/composables/useWorkspaceRefresh'
+import { formatPortCallTime as dateText } from '@/utils/vesselVoyageDisplay'
 import { computed, h, nextTick, onActivated, ref, watch } from 'vue'
 import { useStorage } from '@vueuse/core'
 import { BILL_MILESTONES, type BillMilestoneKey } from '@/constants/billMilestones'
-import { NRadioGroup, NRadioButton, NButton, NDataTable, NDrawer, NDrawerContent, NInput, NModal, NPagination, NSelect, NSpin, NTag, useMessage, type DataTableColumns } from 'naive-ui'
+import { NRadioGroup, NRadioButton, NButton, NDataTable, NDrawer, NDrawerContent, NEllipsis, NInput, NModal, NPagination, NSelect, NSpin, NTag, useMessage, type DataTableColumns } from 'naive-ui'
 import { useDebounceFn } from '@vueuse/core'
 import { useRoute, useRouter } from 'vue-router'
 import { bindBillContainer, bindBillOfLading, getBillOfLading, listBillsOfLading, type BillDeliveryScope, type BillDetail, type BillOfLading, type BillPortOptions, type BillState, type CustomsEvidence } from '@/api/billsOfLading'
@@ -142,15 +143,11 @@ function customsLabel(phase: string, evidence: CustomsEvidence) {
   return evidence.status === 'inspection' ? `${phase}查验` : `${phase}已放行`
 }
 
-function dateText(value?: string | null) {
-  return value?.slice(0, 10) || '—'
-}
-
 function renderDate(value: string | null | undefined, estimated = false) {
   return h('span', {
     title: value || undefined,
-    class: ['whitespace-nowrap tabular-nums text-[13px]', estimated || !value ? 'text-[var(--color-muted)]' : 'font-semibold'],
-  }, dateText(value))
+    class: ['whitespace-pre-line tabular-nums text-[13px] leading-snug', estimated || !value ? 'text-[var(--color-muted)]' : 'font-semibold'],
+  }, dateText(value, true))
 }
 
 function conflict(voyage: string | null) {
@@ -586,10 +583,10 @@ useWorkspaceRefresh(refreshBills, false)
     </footer>
   </div>
 
-  <NDrawer :show="detailShow" :width="'min(860px, 100vw)'" :mask-closable="!bindingShow && !trackingShow" :close-on-esc="!bindingShow && !trackingShow" @update:show="closeDetail" @after-enter="scrollToContainer">
+  <NDrawer :show="detailShow" :width="'min(980px, 100vw)'" :mask-closable="!bindingShow && !trackingShow" :close-on-esc="!bindingShow && !trackingShow" @update:show="closeDetail" @after-enter="scrollToContainer">
     <NDrawerContent :title="detail?.billNo || '提单详情'" closable>
       <NSpin :show="detailLoading">
-        <div v-if="detail" ref="detailBody" class="space-y-4">
+        <div v-if="detail" ref="detailBody" class="bill-detail space-y-3">
           <section class="panel space-y-2 p-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="flex flex-wrap items-center gap-2">
@@ -615,48 +612,62 @@ useWorkspaceRefresh(refreshBills, false)
                   {{ customsLabel(phase.label, container.customs[phase.key]!) }}
                 </NTag>
               </template>
-              <NButton class="ml-auto" size="tiny" secondary @click="editContainer(container)">
+              <NButton style="margin-left: auto" size="small" secondary @click="editContainer(container)">
                 {{ container.containerNo ? '修改柜号' : '补填柜号' }}
               </NButton>
             </div>
-            <dl v-if="Object.values(container.customs).some(Boolean)" class="grid gap-2 text-sm sm:grid-cols-2">
+            <dl v-if="Object.values(container.customs).some(Boolean)" class="bill-evidence">
               <template v-for="phase in phases" :key="phase.key">
-                <div v-if="container.customs[phase.key]" class="rounded border border-[var(--color-border)] px-2 py-1.5">
-                  <dt>{{ phase.label }}来源 · {{ container.customs[phase.key]?.shipmentNo }}</dt>
-                  <dd v-if="container.customs[phase.key]?.time" class="text-[var(--color-muted)]">{{ container.customs[phase.key]?.time }}</dd>
-                  <dd v-if="container.customs[phase.key]?.description" class="break-words">{{ container.customs[phase.key]?.description }}</dd>
+                <div v-if="container.customs[phase.key]" :class="{ inspection: container.customs[phase.key]?.status === 'inspection' }">
+                  <dt>
+                    <strong>{{ phase.label }}来源 · {{ container.customs[phase.key]?.shipmentNo }}</strong>
+                    <time>{{ container.customs[phase.key]?.time }}</time>
+                  </dt>
+                  <dd v-if="container.customs[phase.key]?.description">{{ container.customs[phase.key]?.description }}</dd>
                 </div>
               </template>
             </dl>
-            <div class="overflow-x-auto">
-              <table class="w-full text-left text-sm">
-                <thead class="text-[var(--color-muted)]">
-                  <tr><th class="px-2 py-1">运单号</th><th v-if="focusedNode" class="px-2 py-1 whitespace-nowrap"><NTag closable size="small" @close="focusedNode = null">{{ nodeLabel }}</NTag></th><th class="px-2 py-1">客户</th><th class="px-2 py-1">渠道</th><th class="px-2 py-1">派送仓</th><th class="px-2 py-1">明细状态</th><th class="px-2 py-1">最新内部轨迹</th></tr>
-                </thead>
-                <tbody>
-                  <tr v-for="row in container.shipments" :key="row.id" class="border-t border-[var(--color-border)]">
-                    <td class="px-2 py-2 whitespace-nowrap"><NButton text type="primary" @click="openTracking(row.id)">{{ row.shipmentNo }}</NButton></td>
-                    <td v-if="focusedNode" class="px-2 py-2 whitespace-nowrap text-xs">
-                      <span v-if="row.milestones?.[focusedNode]" class="text-emerald-600">
-                        {{ row.milestones[focusedNode]?.time || '已记录' }}
-                      </span>
-                      <span v-else class="text-amber-600">暂无记录</span>
-                    </td>
-                    <td class="px-2 py-2">{{ row.customer || '—' }}</td>
-                    <td class="px-2 py-2 whitespace-nowrap">{{ row.channelNameZh || row.channelCode?.trim() || '—' }}</td>
-                    <td class="px-2 py-2 whitespace-nowrap">{{ row.addressCode || '—' }}</td>
-                    <td class="px-2 py-2">
-                      {{ routeStatusLabelZh(row.routeStatus) || '—' }}
-                      <NTag v-if="conflict(row.vesselVoyage)" size="small" type="warning" :title="row.vesselVoyage || ''">航次不一致</NTag>
-                    </td>
-                    <td class="min-w-48 px-2 py-2">
-                      <div v-if="row.latestTrackingTime" class="text-xs text-[var(--color-muted)]">{{ row.latestTrackingTime }}</div>
-                      <div>{{ row.latestTrackingDesc || '—' }}</div>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
+            <table class="bill-waybills" :class="{ 'has-node': focusedNode }">
+              <thead>
+                <tr>
+                  <th class="bill-number">运单号 / 客户</th>
+                  <th class="bill-channel">派送仓 / 渠道</th>
+                  <th class="bill-status">明细状态</th>
+                  <th v-if="focusedNode" class="bill-node">
+                    <NTag closable size="small" @close="focusedNode = null">{{ nodeLabel }}</NTag>
+                  </th>
+                  <th>最新内部轨迹</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in container.shipments" :key="row.id">
+                  <td>
+                    <NButton text type="primary" @click="openTracking(row.id)">{{ row.shipmentNo }}</NButton>
+                    <div class="bill-secondary" :title="row.customer || ''">{{ row.customer || '—' }}</div>
+                  </td>
+                  <td>
+                    <strong>{{ row.addressCode || '—' }}</strong>
+                    <div class="bill-secondary" :title="row.channelNameZh || row.channelCode || ''">
+                      {{ row.channelNameZh || row.channelCode?.trim() || '—' }}
+                    </div>
+                  </td>
+                  <td>
+                    <NEllipsis>{{ routeStatusLabelZh(row.routeStatus) || '—' }}</NEllipsis>
+                    <NTag v-if="conflict(row.vesselVoyage)" size="small" type="warning" :title="row.vesselVoyage || ''">航次不一致</NTag>
+                  </td>
+                  <td v-if="focusedNode">
+                    <time v-if="row.milestones?.[focusedNode]" class="text-emerald-600">
+                      {{ row.milestones[focusedNode]?.time || '已记录' }}
+                    </time>
+                    <span v-else class="text-amber-600">暂无记录</span>
+                  </td>
+                  <td class="bill-latest">
+                    <time v-if="row.latestTrackingTime">{{ row.latestTrackingTime }}</time>
+                    <NEllipsis :line-clamp="2" expand-trigger="click" :tooltip="false">{{ row.latestTrackingDesc || '—' }}</NEllipsis>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
           </section>
         </div>
       </NSpin>
@@ -716,6 +727,82 @@ useWorkspaceRefresh(refreshBills, false)
   <VoyageFormModal v-if="bindingShow" v-model:show="createVoyageShow" mode="create" :initial="null" :submitting="creatingVoyage" require-port-pair @submit="createVoyage" />
   <ShipmentTrackingDrawer v-model:show="trackingShow" :shipment="trackingShipment" @shipment-updated="refreshDetail" />
 </template>
+
+<style scoped>
+.bill-detail { container-type: inline-size; }
+.bill-evidence {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 8px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.bill-evidence > div {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border-left: 3px solid #16a875;
+  background: var(--color-btn-ghost-bg);
+}
+.bill-evidence .inspection { border-color: #e99820; }
+.bill-evidence dt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 8px;
+  margin-bottom: 3px;
+}
+.bill-waybills {
+  table-layout: fixed;
+  width: 100%;
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.bill-waybills th {
+  white-space: nowrap;
+  background: var(--color-btn-ghost-bg);
+  color: var(--color-fg-secondary);
+  padding: 7px 8px;
+}
+.bill-number { width: 168px; }
+.bill-channel { width: 148px; }
+.bill-status { width: 116px; }
+.bill-node { width: 108px; }
+.bill-waybills td {
+  vertical-align: top;
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--color-border);
+  overflow-wrap: anywhere;
+}
+.bill-waybills tr:last-child td { border-bottom: none; }
+.bill-waybills tbody tr:hover { background: var(--color-btn-ghost-bg); }
+.bill-waybills :deep(.n-button) { max-width: 100%; white-space: normal; line-height: 1.5; }
+.bill-secondary, .bill-detail time {
+  display: block;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.bill-secondary, .bill-evidence time, .bill-latest time { color: var(--color-muted); }
+.bill-secondary { margin-top: 3px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.bill-latest :deep(.n-ellipsis) { white-space: pre-wrap; overflow-wrap: anywhere; }
+@container (max-width: 760px) {
+  .bill-waybills, .bill-waybills thead, .bill-waybills tbody { display: block; }
+  .bill-waybills tr { display: grid; grid-template-columns: 168px 1fr 116px 108px; }
+  .bill-waybills:not(.has-node) tr { grid-template-columns: 168px 1fr 116px; }
+  .bill-waybills th { width: auto; }
+  .bill-waybills th:last-child { display: none; }
+  .bill-waybills td { border: none; min-width: 0; padding-bottom: 4px; }
+  .bill-waybills .bill-latest { grid-column: 1 / -1; padding: 4px 8px 10px; }
+  .bill-waybills tbody tr { border-bottom: 1px solid var(--color-border); }
+}
+@container (max-width: 540px) {
+  .bill-waybills tr, .bill-waybills:not(.has-node) tr {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .bill-waybills th:nth-child(-n+2), .bill-waybills th:nth-child(3):nth-last-child(2) { display: none; }
+}
+</style>
 
 <style>
 .bill-stage-heading { text-align: center; font-size: 12px; }

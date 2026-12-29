@@ -77,6 +77,7 @@ export interface ShipmentSlaAlert {
   totalDaysInTransit?: number | null
   netDaysInTransit?: number | null
   estimatedDays: number | null
+  countryCode?: string | null
   customer?: string | null
   destinationPort?: string | null
   atd?: string | null
@@ -131,7 +132,7 @@ export async function deleteChannelSlaRule(channelCode: string, ruleId: string):
   )
 }
 
-export async function listShipmentSlaAlerts(params: {
+export interface SlaListParams {
   scope?: 'todo' | 'all'
   riskLevel?: string
   alertType?: string
@@ -139,14 +140,17 @@ export async function listShipmentSlaAlerts(params: {
   hasException?: boolean
   exceptionCode?: string
   exceptionPhase?: 'pre_port' | 'post_port'
-  channelCode?: string
+  channelCode?: string | string[]
+  countryCode?: string
   carrierCode?: string
   customer?: string
   search?: string
   limit?: number
   offset?: number
-}): Promise<ShipmentSlaAlertListResponse> {
-  const query: Record<string, string> = {}
+}
+
+function slaQuery(params: SlaListParams) {
+  const query: Record<string, string | string[]> = {}
   if (params.scope) query.scope = params.scope
   if (params.riskLevel) query.riskLevel = params.riskLevel
   if (params.alertType) query.alertType = params.alertType
@@ -154,13 +158,24 @@ export async function listShipmentSlaAlerts(params: {
   if (params.hasException != null) query.hasException = String(params.hasException)
   if (params.exceptionCode) query.exceptionCode = params.exceptionCode
   if (params.exceptionPhase) query.exceptionPhase = params.exceptionPhase
+  if (params.countryCode) query.countryCode = params.countryCode
   if (params.channelCode) query.channelCode = params.channelCode
   if (params.carrierCode) query.carrierCode = params.carrierCode
   if (params.customer) query.customer = params.customer
   if (params.search) query.search = params.search
   if (params.limit != null) query.limit = String(params.limit)
   if (params.offset != null) query.offset = String(params.offset)
-  return api('/api/v1/shipment-sla-alerts', { query })
+  return query
+}
+
+export function listShipmentSlaAlerts(params: SlaListParams): Promise<ShipmentSlaAlertListResponse> {
+  return api('/api/v1/shipment-sla-alerts', { query: slaQuery(params) })
+}
+
+export function exportShipmentSlaAlerts(params: SlaListParams) {
+  return api<Blob, 'blob'>('/api/v1/shipment-sla-alerts', {
+    query: { ...slaQuery(params), export: true }, responseType: 'blob', timeout: 120000,
+  })
 }
 
 export async function getShipmentSlaSummary(): Promise<ShipmentSlaSummary> {

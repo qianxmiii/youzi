@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch, onUnmounted } from 'vue'
-import { NButton, NEmpty, NInput, NModal, NSpin, NTab, NTabs, useMessage } from 'naive-ui'
+import { NButton, NEmpty, NInput, NModal, NSelect, NSpin, NTab, NTabs, useMessage } from 'naive-ui'
 import { Check, Pencil, Plus, TriangleAlert } from 'lucide-vue-next'
 import { useNow } from '@vueuse/core'
 import { getShipmentOperations, getShipmentTrackingMilestones, updateShipment, type ShipmentOperation } from '@/api/shipments'
@@ -9,7 +9,9 @@ import { shipmentOverview } from '@/utils/shipmentOverview'
 import { routeStatusLabelZh } from '@/constants/shipmentRouteStatus'
 import type { BillShipmentMilestones } from '@/constants/billMilestones'
 import type { Shipment } from '@/types/shipment'
-import { displayCarrier } from '@/composables/useCarrierPrivacy'
+import { carrierVisible, displayCarrier } from '@/composables/useCarrierPrivacy'
+import { EXPRESS_CODE_OPTIONS } from '@/constants/expressCodes'
+import { normalizeLastMileTrackingNumber } from '@/utils/lastMileTracking'
 import CarrierVisibilityToggle from '@/components/common/CarrierVisibilityToggle.vue'
 import BillShipmentTimeline from './BillShipmentTimeline.vue'
 import ShipmentTrackingPanel from './ShipmentTrackingPanel.vue'
@@ -20,6 +22,8 @@ const props = defineProps<{
   exceptionLabels?: Record<string, string>
   routeLabels?: Record<string, string>
   addressType?: string
+  carrierOptions: { label: string; value: string }[]
+  loadingCarriers: boolean
   busy: boolean
 }>()
 const emit = defineEmits<{ 'shipment-updated': [row: Shipment]; 'append-remark': [row: Shipment] }>()
@@ -47,16 +51,23 @@ async function copyValue(label: string, value: string | number) {
 const quickEdit = ref<{ key: keyof Shipment; label: string; original: string } | null>(null)
 const input = ref('')
 const saving = ref(false)
+const editValue = computed(() => {
+  const key = quickEdit.value?.key
+  if (key === 'trackingNumber' || key === 'carrierId') return normalizeLastMileTrackingNumber(input.value) || null
+  if (key === 'carrierCode' || key === 'expressCode') return input.value.trim() || null
+  return input.value.trim()
+})
+const unchanged = computed(() => (editValue.value ?? '') === quickEdit.value?.original)
 function editField(key: keyof Shipment, label: string) {
   input.value = String(props.shipment[key] ?? '')
   quickEdit.value = { key, label, original: input.value }
 }
 async function saveField() {
   const field = quickEdit.value
-  if (!field || saving.value || input.value.trim() === field.original) return
+  if (!field || saving.value || unchanged.value) return
   saving.value = true
   try {
-    const row = await updateShipment(props.shipment.id, { [field.key]: input.value.trim() })
+    const row = await updateShipment(props.shipment.id, { [field.key]: editValue.value })
     emit('shipment-updated', { ...props.shipment, ...row })
     quickEdit.value = null
     saved.value = field.label
@@ -109,8 +120,8 @@ const groups = computed<{title: string; fields: Field[]}[]>(() => {
       ['派送地址', s.deliveryAddress, 'deliveryAddress'], ['签收时间', s.deliveredTime],
     ] },
     { title: '承运与尾程', fields: [
-      ['承运商', displayCarrier(s.carrierNameZh || s.carrierCode)], ['承运单号', displayCarrier(s.carrierId)],
-      ['转单号', displayCarrier(s.trackingNumber)], ['尾程快递', displayCarrier(s.expressCode)],
+      ['承运商', displayCarrier(s.carrierNameZh || s.carrierCode), 'carrierCode'], ['承运单号', displayCarrier(s.carrierId), 'carrierId'],
+      ['转单号', displayCarrier(s.trackingNumber), 'trackingNumber'], ['尾程快递', displayCarrier(s.expressCode), 'expressCode'],
     ] },
     { title: '提单与船期', fields: [
       ['提单号', s.billOfLadingNo, 'billOfLadingNo'], ['柜号', s.containerNo, 'containerNo'],
@@ -181,7 +192,11 @@ const fieldNames: Record<string,string> = {
     </section>
     <section v-for="group in groups" :key="group.title" class="detail-section">
       <h3 class="flex items-center gap-2 font-semibold">
-        {{ group.title }} <CarrierVisibilityToggle v-if="group.title === '承运与尾程'" />
+        {{ group.title }}
+        <template v-if="group.title === '承运与尾程'">
+          <CarrierVisibilityToggle />
+          <span v-if="!carrierVisible" class="text-xs font-normal text-[var(--color-nav-fg)]">点击眼睛显示并编辑</span>
+        </template>
       </h3>
       <dl class="grid gap-x-6 gap-y-3 sm:grid-cols-2 lg:grid-cols-3">
         <div v-for="[label, value, field] in group.fields" :key="label" class="detail-field flex gap-2" :class="{ 'sm:col-span-2': label === '派送地址', 'just-saved': saved === label }">
@@ -190,7 +205,7 @@ const fieldNames: Record<string,string> = {
             <span v-if="value == null || value === '' || value === '—' || value === '***'">{{ value || '—' }}</span>
             <button v-else type="button" class="min-w-0 cursor-pointer break-all text-left hover:text-[var(--edit-accent)]" :title="'复制' + label" @click="copyValue(label, value)">{{ value }}</button>
             <Check v-if="copied === label" :size="15" class="mt-0.5 shrink-0 text-emerald-600" />
-            <button v-if="field" type="button" class="field-pencil" :disabled="busy" :aria-label="'修改' + label" :title="'修改' + label" @click="editField(field, label)"><Pencil :size="13" /></button>
+            <button v-if="field && value !== '***'" type="button" class="field-pencil" :disabled="busy" :aria-label="'修改' + label" :title="'修改' + label" @click="editField(field, label)"><Pencil :size="13" /></button>
           </dd>
         </div>
       </dl>
@@ -226,12 +241,17 @@ const fieldNames: Record<string,string> = {
   <NModal :show="!!quickEdit" preset="card" :title="'修改' + (quickEdit?.label || '')" style="width: min(440px, 94vw)"
     :closable="!saving" :mask-closable="false" :close-on-esc="!saving" @update:show="open => { if (!open) quickEdit = null }">
     <p class="mb-2 text-xs text-[var(--color-nav-fg)]">{{ shipment.shipmentNo }} · 仅更新本地运单</p>
-    <NInput v-model:value="input" :type="quickEdit?.key === 'deliveryAddress' ? 'textarea' : 'text'" :disabled="saving" autofocus clearable
+    <NSelect v-if="quickEdit?.key === 'carrierCode' || quickEdit?.key === 'expressCode'"
+      :value="input || null" :options="quickEdit.key === 'carrierCode' ? carrierOptions : EXPRESS_CODE_OPTIONS"
+      :loading="quickEdit.key === 'carrierCode' && loadingCarriers"
+      :placeholder="quickEdit.key === 'carrierCode' ? '选择承运商' : '自动识别'"
+      :disabled="saving" clearable filterable @update:value="input = $event ?? ''" />
+    <NInput v-else v-model:value="input" :type="quickEdit?.key === 'deliveryAddress' ? 'textarea' : 'text'" :disabled="saving" autofocus clearable
       @keydown.enter="event => { if (!event.isComposing && quickEdit?.key !== 'deliveryAddress') saveField() }" />
     <template #footer>
       <div class="flex justify-end gap-2">
         <NButton :disabled="saving" @click="quickEdit = null">取消</NButton>
-        <NButton type="primary" :loading="saving" :disabled="input.trim() === quickEdit?.original" @click="saveField">保存</NButton>
+        <NButton type="primary" :loading="saving" :disabled="unchanged" @click="saveField">保存</NButton>
       </div>
     </template>
   </NModal>

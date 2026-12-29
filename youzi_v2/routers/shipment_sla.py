@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from ..context import *
+from ..services.exception_export import exception_country_names, exception_workbook
 from ..db.exception_followup import exception_days_open, followup_today, manual_followup_date
 
 router = APIRouter()
@@ -30,6 +31,14 @@ def list_manual_exceptions():
                        "followupDue": (pending and not row.get("followup_status")) or bool(due and today >= due)})
     result.sort(key=lambda item: (not item["followupDue"], item["nextFollowup"] or "9999"))
     return {"items": result}
+
+
+@router.post("/api/v1/shipment-sla-alerts/manual-exceptions/export")
+def export_manual_exceptions(ids: list[str]):
+    """人工异常由页面筛选，按传入顺序导出仍在跟进的运单。"""
+    by_id = {r["id"]: r for r in list_manual_exceptions()["items"]}
+    return exception_workbook([by_id[k] for k in dict.fromkeys(ids) if k in by_id], manual=True,
+                              country_names=exception_country_names(dict_repo, code_tables_repo))
 
 
 class ManualFollowupPlanIn(BaseModel):
@@ -128,14 +137,16 @@ def list_shipment_sla_alerts(
         alias="exceptionPhase",
         description="pre_port 港前 / post_port 港后（默认列表不过滤）",
     ),
-    channel_code: str | None = Query(None, alias="channelCode"),
+    channel_codes: list[str] | None = Query(None, alias="channelCode"),
+    country_code: str | None = Query(None, alias="countryCode"),
+    export: bool = False,
     carrier_code: str | None = Query(None, alias="carrierCode"),
     customer: str | None = None,
     search: str | None = None,
     limit: int = 50,
     offset: int = 0,
 ):
-    return shipment_sla_alerts_repo.list_alerts(
+    result = shipment_sla_alerts_repo.list_alerts(
         scope=scope,
         risk_level=risk_level,
         alert_type=alert_type,
@@ -143,13 +154,18 @@ def list_shipment_sla_alerts(
         has_exception=has_exception,
         exception_code=exception_code,
         exception_phase=exception_phase,
-        channel_code=channel_code,
+        channel_codes=channel_codes,
+        country_code=country_code,
+        export_all=export,
         carrier_code=carrier_code,
         customer=customer,
         search=search,
         limit=limit,
         offset=offset,
     )
+    if export:
+        return exception_workbook(result["items"], country_names=exception_country_names(dict_repo, code_tables_repo))
+    return result
 
 
 @router.get("/api/v1/shipment-sla-alerts/summary")

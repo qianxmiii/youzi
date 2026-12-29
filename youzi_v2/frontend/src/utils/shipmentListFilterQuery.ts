@@ -5,6 +5,14 @@ import { SHIPMENT_TIME_FIELD_OPTIONS } from '@/constants/shipmentListFilterMeta'
 import { formatDateOnlyForApi } from '@/utils/formatDateTime'
 import { parseBatchSearchTokens } from '@/utils/parseBatchSearch'
 
+export const podOptions = [
+  { value: 'missing', label: 'POD 未上传' },
+  { value: 'unknown', label: 'POD 未查询' },
+  { value: 'available', label: '已有 POD' },
+  { value: 'failed', label: 'POD 查询失败' },
+  { value: 'unsupported', label: 'POD 不支持' },
+]
+
 function rangeToApi(range: [number, number] | null | undefined): { from?: string; to?: string } {
   if (!range || range.length !== 2) return {}
   return {
@@ -49,6 +57,7 @@ export interface ShipmentFilterQueryInput {
   filterPendingTrackingTimeReview: boolean
   filterStaleDays: number | null
   filterNoTracking: boolean
+  filterPod?: string | null
   filterNoZipcode: boolean
   filterMissingAmazonRefs: boolean
   filterMissingExpressNumber?: boolean
@@ -148,6 +157,7 @@ export function buildShipmentFilterQuery(input: ShipmentFilterQueryInput): ListS
       noInternal || staleDays == null || Number.isNaN(staleDays) || staleDays <= 0
         ? undefined
         : staleDays,
+    podStatus: input.filterPod || undefined,
     noZipcode: input.filterNoZipcode || undefined,
     missingAmazonRefs: input.filterMissingAmazonRefs || undefined,
     missingExpressNumber: input.filterMissingExpressNumber || undefined,
@@ -324,6 +334,7 @@ export function buildShipmentFilterSummaryTags(
     tags.push({ key: 'filterNoInternalTracking', label: '内部无轨迹' })
   }
   if (input.filterNoCarrierTracking) tags.push({ key: 'filterNoCarrierTracking', label: '承运商无轨迹' })
+  if (input.filterPod) tags.push({ key: 'filterPod', label: podOptions.find(o => o.value === input.filterPod)?.label || 'POD' })
   if (input.filterNoZipcode) tags.push({ key: 'filterNoZipcode', label: '无邮编' })
   if (input.filterMissingExpressNumber) tags.push({ key: 'filterMissingExpressNumber', label: '缺转单号' })
   if (input.filterPendingTrackingRoute) tags.push({ key: 'filterPendingTrackingRoute', label: '转单号待补录' })

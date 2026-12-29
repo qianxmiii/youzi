@@ -7,10 +7,13 @@ export interface Shipment {
   commerceMarks?: {id:string; name:string; color:string}[]
   id: string
   shipmentNo: string
+  podSupported?: boolean
+  podStatus?: 'unknown' | 'available' | 'missing' | 'failed' | 'unsupported'
   customer: string | null
   /** 客户名在 VIP 客户表中 */
   isVip?: boolean
   /** 客户语言（zh/en），用于 UPS/FedEx 等官网跳转 */
+  copyRefShipmentNo?: boolean
   customerLang?: 'zh' | 'en'
   customerNo: string | null
   /** 关联单号（DPS assOrderNumber） */

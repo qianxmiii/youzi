@@ -7,7 +7,7 @@ import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import requests
 from requests.exceptions import ConnectionError as RequestsConnectionError
@@ -1783,6 +1783,7 @@ def fetch_carrier_tracking_for_shipment_row(
     *,
     timeout: int = DEFAULT_TIMEOUT,
     log: LogFn | None = None,
+    pod_states: dict[str, str] | None = None,
 ) -> CarrierFetch:
     """单票拉承运商轨迹（供同步批处理后的备用 vendor 重试）。"""
     sn = (row.get("shipment_no") or "").strip()
@@ -1830,7 +1831,7 @@ def fetch_carrier_tracking_for_shipment_row(
             ([], "未返回", None, None, None),
         )
     else:
-        raw = fetch_tracking_one(sn, vendor, timeout=timeout)
+        raw = fetch_tracking_one(sn, vendor, timeout=timeout, pod_states=pod_states)
     return unpack_carrier_fetch(raw)
 
 
@@ -1839,12 +1840,13 @@ def fetch_tracking_one(
     vendor: dict[str, Any],
     *,
     timeout: int = DEFAULT_TIMEOUT,
+    pod_states: dict[str, str] | None = None,
 ) -> CarrierFetch:
     """返回 (轨迹列表, 错误, carrier_id, tracking_number)。"""
     sn = tracking_number.strip()
     platform = detect_platform(vendor)
     if platform == "rtb56":
-        return _fetch_rtb56(sn, vendor, timeout=timeout)
+        return _fetch_rtb56(sn, vendor, timeout=timeout, pod_states=pod_states)
     if platform == "common_pack":
         return _fetch_common_pack(sn, vendor, timeout=timeout)
     if platform == "topda":
@@ -1902,22 +1904,65 @@ def fetch_tracking_one(
     return _carrier_fail(f"未知平台: {vendor.get('name')}")
 
 
-def _fetch_rtb56(
-    tracking_number: str,
-    vendor: dict[str, Any],
-    *,
-    timeout: int,
-) -> CarrierFetch:
+def secure_pod_url(url, host):
+    target = urlsplit(url)
+    if (target.scheme not in ("http", "https") or target.hostname != host
+            or target.netloc.lower() != host or not target.path.startswith("/upload/")
+            or ".." in target.path or "\\" in target.path or "%" in target.path):
+        raise ValueError("无效回单地址")
+    return target._replace(scheme="https").geturl()
+
+
+def matched_pod_url(result: Any, shipment_no: str) -> str | None:
+    """None 表示未核实，空字符串表示已匹配但未提供回单。"""
+    if not isinstance(result, dict) or str(result.get("success")) not in ("1", "True"):
+        return None
+    rows = result.get("data")
+    if isinstance(rows, dict):
+        rows = [rows]
+    if not isinstance(rows, list):
+        return None
+    matches = [r for r in rows if isinstance(r, dict)
+               and str(r.get("shipper_hawbcode") or "").strip() == shipment_no]
+    if len(matches) != 1 or "pod_url" not in matches[0]:
+        return None
+    return str(matches[0].get("pod_url") or "").strip()
+
+
+def query_rtb56(tracking_number: str, vendor: dict[str, Any], *, timeout: int,
+                allow_redirects: bool = True) -> dict[str, Any]:
     params = {
         "appToken": vendor["appToken"],
         "appKey": vendor["appKey"],
         "serviceMethod": "gettrack",
         "paramsJson": json.dumps({"tracking_number": tracking_number}, ensure_ascii=False),
     }
+    resp = requests.post(vendor["apiUrl"], data=params, timeout=timeout, allow_redirects=allow_redirects)
+    resp.raise_for_status()
+    return _response_json(resp)
+
+
+def _fetch_rtb56(
+    tracking_number: str,
+    vendor: dict[str, Any],
+    *,
+    timeout: int,
+    pod_states: dict[str, str] | None = None,
+) -> CarrierFetch:
     try:
-        resp = requests.post(vendor["apiUrl"], data=params, timeout=timeout)
-        resp.raise_for_status()
-        result = _response_json(resp)
+        result = query_rtb56(tracking_number, vendor, timeout=timeout)
+        if pod_states is not None and vendor.get("apiUrl"):
+            url = matched_pod_url(result, tracking_number)
+            host = urlsplit(vendor["apiUrl"]).hostname or ""
+            if host.endswith(".rtb56.com") and url is not None:
+                if url:
+                    try:
+                        secure_pod_url(url, host)
+                        pod_states[tracking_number] = "available"
+                    except ValueError:
+                        pod_states.setdefault(tracking_number, "failed")
+                else:
+                    pod_states.setdefault(tracking_number, "missing")
     except Exception as exc:
         return _carrier_fail(str(exc))
     if not result.get("success"):

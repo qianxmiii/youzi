@@ -1,10 +1,13 @@
 <script setup lang="ts">
 import { useWorkspaceRefresh } from '@/composables/useWorkspaceRefresh'
 import { useShipmentExport } from '@/composables/useShipmentExport'
+import { canPickDirectory, directories, folderKey, folderKeys, folderLabels, saveDocumentFiles, selectDirectory, type FolderKey } from '@/utils/markDirectory'
+import ShipmentPodBatch from '@/components/shipments/ShipmentPodBatch.vue'
 import { downloadBlob } from '@/utils/downloadBlob'
 import { carrierVisible } from '@/composables/useCarrierPrivacy'
 import {
   NButton,
+  NModal,
   NButtonGroup,
   NCheckbox,
   NDataTable,
@@ -82,7 +85,6 @@ import {
   batchUnsubscribeShipments,
   subscribeShipment,
   syncCarrierTracking,
-  signDpsOrders,
   syncPreportShipmentsFromDps,
   syncTodayShipmentsFromDps,
   syncTodayTransitShipmentsFromDps,
@@ -101,6 +103,7 @@ import {
   removeShipmentGroupMembers,
 } from '@/api/shipmentGroups'
 import ShipmentFormModal from '@/components/shipments/ShipmentFormModal.vue'
+import { batchCreateShipments, batchCreating } from '@/composables/batchCreateShipments'
 import type {
   Shipment,
   ShipmentBatchResult,
@@ -140,6 +143,7 @@ import {
 import { buildCarrierSelectOptions } from '@/utils/carrierFilterOptions'
 import { buildChannelSelectOptions, channelFilterLabel } from '@/utils/channelFilterOptions'
 import {
+  podOptions,
   buildShipmentFilterQuery,
   buildShipmentFilterSummaryTags,
   type ShipmentFilterQueryInput,
@@ -159,6 +163,8 @@ import {
   formatShipmentChannels,
   formatPreportShipmentDataCopyText,
   formatShipmentDetailSummaryCopyText,
+  formatShipmentNoticeCopyText,
+  shipmentNotices,
   formatShipmentTrackingNumbersCopyText,
 } from '@/utils/shipmentCopyFormat'
 import { formatLastMileTooltip, resolveLastMileTracking } from '@/utils/lastMileTracking'
@@ -171,6 +177,7 @@ import {
   type TrackingFreshnessStats,
 } from '@/utils/trackingFreshness'
 import { notifyTrackingSyncResult } from '@/utils/trackingSyncNotify'
+import { useShipmentSign } from '@/composables/useShipmentSign'
 import { apiErrorMessage } from '@/utils/apiError'
 
 const router = useRouter()
@@ -284,6 +291,13 @@ const filterOriginWarehouseCode = ref<string | null>(null)
 const filterAddressKeyword = ref<string | null>(null)
 const filterVesselVoyage = ref<string | null>(null)
 const filterStaleDays = ref<number | null>(null)
+const filterPod = ref<string | null>(null)
+const podBatch = ref<InstanceType<typeof ShipmentPodBatch> | null>(null)
+function changePodFilter(value: string | null) {
+  filterPod.value = value
+  if (value && !isPreportWorkspace.value) filterStatus.value = null
+  onFiltersChanged()
+}
 const filterNoZipcode = ref(false)
 const filterMissingAmazonRefs = ref(false)
 const filterHasTrackingNumber = ref(false)
@@ -598,7 +612,8 @@ async function openTrackingDrawer(row: Shipment, tab: 'internal' | 'carrier' = '
   trackingDrawerShow.value = true
   trackingDrawerShipment.value = row
   try {
-    trackingDrawerShipment.value = await getShipment(row.id)
+    const detail = await getShipment(row.id)
+    if (trackingDrawerShipment.value?.id === row.id) trackingDrawerShipment.value = detail
   } catch {
     /* 列表行数据兜底 */
   }
@@ -1067,6 +1082,7 @@ const filterQueryInput = computed((): ShipmentFilterQueryInput => ({
   filterPendingTrackingTimeReview: filterPendingTrackingTimeReview.value,
   filterStaleDays: filterStaleDays.value,
   filterNoTracking: filterNoInternalTracking.value,
+  filterPod: isPreportWorkspace.value ? null : filterPod.value,
   filterNoZipcode: filterNoZipcode.value,
   filterMissingAmazonRefs: filterMissingAmazonRefs.value,
   filterMissingExpressNumber: !isPreportWorkspace.value && filterMissingExpressNumber.value,
@@ -1101,7 +1117,7 @@ const schemeState = reactive({
   filterChannelNameZh, filterChannelCategory, filterCustomerNo, filterDestinationPort,
   filterOriginWarehouseCode, filterAddressKeyword, filterVesselVoyage, filterVipOnly,
   filterFclOnly, filterNoInternalTracking, filterNoCarrierTracking, filterCarrierAheadOfInternal,
-  filterPendingTrackingTimeReview, filterStaleDays, filterNoZipcode, filterMissingAmazonRefs,
+  filterPendingTrackingTimeReview, filterStaleDays, filterPod, filterNoZipcode, filterMissingAmazonRefs,
   filterMissingExpressNumber, filterPendingTrackingRoute, filterHasTrackingNumber, filterException, filterPaymentStatus, filterHasException,
   filterGroupId, filterGroupNo, filterRuleType, filterHasGroup, missingEtd, missingAtd,
   missingEta, missingAta, missingExpectedDelivery, missingDelivered, missingRouteStatus,
@@ -1114,6 +1130,7 @@ async function applyScheme(snapshot: Record<string, unknown>) {
   if (searchTimer) clearTimeout(searchTimer)
   statusClearedByBatchSearch = false
   try {
+    filterPod.value = null
     for (const key of Object.keys(schemeState)) {
       if (Object.hasOwn(snapshot, key)) Reflect.set(schemeState, key, snapshot[key])
     }
@@ -1597,6 +1614,16 @@ onMounted(async () => {
   await loadList()
 })
 
+async function handleBatchCreate(nos: string[], existing: Set<string>) {
+  if (batchCreating.value) return
+  modalShow.value = false
+  message.info('已开始批量新增，可在任务中心查看进度和复制单号')
+  const task = await batchCreateShipments(nos, existing)
+  if (task.state === 'failed') message.warning(task.message)
+  else message.success(task.message)
+  await loadList()
+}
+
 function openCreate() {
   modalMode.value = 'create'
   editingRow.value = null
@@ -2002,6 +2029,7 @@ function resetFilterValues() {
   filterPendingTrackingTimeReview.value = false
   filterMissingAmazonRefs.value = false
   filterStaleDays.value = null
+  filterPod.value = null
   filterNoZipcode.value = false
   filterMissingExpressNumber.value = false
   filterPendingTrackingRoute.value = false
@@ -2128,6 +2156,9 @@ function removeFilterTag(key: string) {
       break
     case 'filterNoCarrierTracking':
       filterNoCarrierTracking.value = false
+      break
+    case 'filterPod':
+      filterPod.value = null
       break
     case 'filterNoZipcode':
       filterNoZipcode.value = false
@@ -2554,10 +2585,45 @@ async function runDpsExportDownload(
     message.warning('请先勾选运单')
     return
   }
+  const category = folderKey(exportType)
+  const destination = category ? directories[category] : null
+  const label = category ? folderLabels[category] : '货箱'
+  if (destination) {
+    try {
+      if (await destination.requestPermission({ mode: 'readwrite' }) !== 'granted') {
+        message.warning('未授权写入，请重新选择' + label + '文件夹或切回浏览器下载')
+        return
+      }
+    } catch {
+      message.warning('无法访问' + label + '文件夹，请重新选择')
+      return
+    }
+  }
   resetDpsExportProgressUi(DPS_EXPORT_TITLES[exportType] || '下载')
   downloadingDpsExport.value = true
   try {
-    const { blob, filename } = await runDpsExportJob(exportType, ids, {
+    let fallback = false
+    await runDpsExportJob(exportType, ids, {
+      save: async (blob, filename) => {
+        if (destination && category) {
+          let written = 0
+          dpsExportProgressMessage.value = '正在保存' + label + '…'
+          try {
+            const count = await saveDocumentFiles(destination, blob, filename, (done, total) => {
+              written = done
+              dpsExportProgressMessage.value = '正在保存' + label + ' ' + done + '/' + total
+              dpsExportProgressPercent.value = 90 + Math.floor(done * 10 / total)
+            })
+            successText = '已保存 ' + count + ' 个文件到 ' + destination.name
+            return successText
+          } catch {
+            fallback = true
+            successText = '已写入 ' + written + ' 个文件，未能全部保存，已转为浏览器下载原文件'
+          }
+        }
+        downloadBlob(blob, filename)
+        return successText
+      },
       splitSpec: options?.splitSpec,
       renameFields: options?.renameFields,
       renameSeparator: options?.renameSeparator,
@@ -2565,14 +2631,14 @@ async function runDpsExportDownload(
       renameCountryLang: options?.renameCountryLang,
       onProgress: (st) => {
         dpsExportProgressMessage.value = st.message || '处理中…'
-        dpsExportProgressPercent.value = st.progress
+        dpsExportProgressPercent.value = destination ? Math.floor(st.progress * 0.9) : st.progress
         dpsExportProgressFailed.value = st.failed
       },
     })
-    downloadBlob(blob, filename)
     dpsExportProgressPercent.value = 100
-    dpsExportProgressMessage.value = '下载完成'
-    message.success(successText)
+    dpsExportProgressMessage.value = successText
+    if (fallback) message.warning(successText, { duration: 8000 })
+    else message.success(successText)
     window.setTimeout(() => {
       dpsExportProgressShow.value = false
     }, 600)
@@ -2625,7 +2691,7 @@ function handleDownloadSelectedMarkSplit() {
           },
         }),
       ]),
-    positiveText: '下载 zip',
+    positiveText: '下载 ZIP',
     negativeText: '取消',
     onPositiveClick: () => {
       const spec = markSplitSpecInput.value.trim()
@@ -2692,7 +2758,7 @@ async function handleDownloadSelectedWarehouseEntry(format: 'xlsx' | 'pdf') {
           },
           preview.addressBlock,
         ),
-      positiveText: isPdf ? '下载 PDF' : '下载进仓单',
+      positiveText: directories.warehouseEntry ? '保存到文件夹' : isPdf ? '下载 PDF' : '下载进仓单',
       negativeText: '取消',
       onPositiveClick: () => {
         void runDpsExportDownload(
@@ -2708,7 +2774,27 @@ async function handleDownloadSelectedWarehouseEntry(format: 'xlsx' | 'pdf') {
   }
 }
 
-const downloadDropdownOptions: DropdownOption[] = [
+const folderSettingsOpen = ref(false)
+
+async function changeDirectory(key: FolderKey, reset = false) {
+  if (!canPickDirectory) {
+    message.warning('请用 Chrome 或 Edge 通过 localhost 或 HTTPS 打开')
+    return
+  }
+  try {
+    await selectDirectory(key, reset)
+    message.success(folderLabels[key] + (reset ? '已切回浏览器下载' : '将保存到 ' + directories[key]?.name))
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') return
+    message.warning('无法保存文件夹偏好，请检查浏览器权限')
+  }
+}
+
+const downloadDropdownOptions = computed<DropdownOption[]>(() => [
+  ...(!isPreportWorkspace.value ? [
+    { label: 'POD 核查', key: 'podCheck' },
+    { label: 'POD 下载（ZIP）', key: 'podZip' },
+  ] : []),
   { label: '货箱', key: 'cargo' },
   { label: '唛头', key: 'mark' },
   { label: '唛头（重命名）', key: 'markRename' },
@@ -2719,10 +2805,14 @@ const downloadDropdownOptions: DropdownOption[] = [
   { label: '进仓单', key: 'warehouseEntry' },
   { label: '进仓单（PDF）', key: 'warehouseEntryPdf' },
   { label: '排仓单', key: 'warehouseform' },
-]
+  { type: 'divider', key: 'folderDivider' },
+  { label: '下载位置设置', key: 'folders' },
+])
 
 function handleDownloadMenuSelect(key: string | number) {
-  if (key === 'cargo') handleDownloadSelectedCargoData()
+  if (key === 'podCheck' || key === 'podZip') podBatch.value?.start(selectedRows.value, key === 'podZip')
+  else if (key === 'folders') folderSettingsOpen.value = true
+  else if (key === 'cargo') handleDownloadSelectedCargoData()
   else if (key === 'mark') handleDownloadSelectedMarkData()
   else if (key === 'markRename') handleDownloadSelectedMarkRename()
   else if (key === 'markSplit') handleDownloadSelectedMarkSplit()
@@ -2752,7 +2842,7 @@ async function handleSyncRowRouteStatus(row: Shipment) {
   const no = (row.shipmentNo || '').trim()
   if (!no || syncingRouteStatusRowId.value != null || syncingRouteStatus.value) return
   if (!row.waybillId?.trim()) {
-    message.warning('无 DPS 运单 ID，请先「更新选中运单」补全')
+    message.warning('无 DPS 运单 ID，请先勾选运单并点击「更新选中运单」补全')
     return
   }
   syncingRouteStatusRowId.value = row.id
@@ -2803,7 +2893,7 @@ async function handleSyncSelectedRouteStatus() {
     if (res.failed || (res.errors && res.errors.length)) {
       message.warning(text)
     } else if (res.missingWaybillId && !res.updated) {
-      message.warning(`${text}（请先「更新选中运单」补 DPS ID）`)
+      message.warning(`${text}（请先点击「更新选中运单」补全 DPS ID）`)
     } else {
       message.success(text)
     }
@@ -2950,13 +3040,13 @@ function latestTrackingForCopy(row: Shipment): { desc: string; time: string } {
   return { desc: '—', time: '—' }
 }
 
-async function copySelectedTrackingNumbers() {
+async function copySelectedTrackingNumbers(includeZip = false) {
   const rows = selectedRows.value
   if (!rows.length) {
     message.warning('请先勾选运单')
     return
   }
-  const text = formatShipmentTrackingNumbersCopyText(rows)
+  const text = formatShipmentTrackingNumbersCopyText(rows, includeZip)
   if (!text) {
     message.warning('无可复制内容')
     return
@@ -3002,6 +3092,17 @@ async function copySelectedShipmentDetailSummary(options: Parameters<typeof form
     const prefix = options.groupByCustomer ? '已按客户复制' : '已复制'
     const suffix = options.includeRefShipmentNo ? '（带关联单号）' : ''
     message.success(`${prefix} ${rows.length} 条运单明细${suffix}`)
+  } catch {
+    message.error('复制失败，请检查浏览器权限')
+  }
+}
+
+async function copyShipmentNotice(notice: typeof shipmentNotices[number]) {
+  const rows = selectedRows.value
+  if (!rows.length) return message.warning('请先勾选运单')
+  try {
+    await navigator.clipboard.writeText(formatShipmentNoticeCopyText(rows, notice))
+    message.success(`已复制 ${rows.length} 票${notice.zh}通知`)
   } catch {
     message.error('复制失败，请检查浏览器权限')
   }
@@ -3111,7 +3212,12 @@ const copyDropdownOptions = computed((): DropdownOption[] => [
       { label: '仅运单号', key: 'shipmentNos', icon: copyMenuIcon(Hash) },
       { label: '运单渠道', key: 'shipmentChannels', icon: copyMenuIcon(Signpost) },
       { label: '最新轨迹', key: 'latestTracking', icon: copyMenuIcon(MapPin) },
+      {
+        label: '通知', key: 'notices', icon: copyMenuIcon(MessageSquareText),
+        children: shipmentNotices.map(notice => ({ label: notice.zh, key: notice.key })),
+      },
       { label: '转单号', key: 'trackingNumbers', icon: copyMenuIcon(Truck) },
+      { label: '转单号（带邮编）', key: 'trackingNumbersWithZip', icon: copyMenuIcon(Truck) },
     ],
   },
   { type: 'divider', key: 'beforeData' },
@@ -3139,6 +3245,11 @@ const copyDropdownOptions = computed((): DropdownOption[] => [
 ])
 
 function handleCopyMenuSelect(key: string | number) {
+  const notice = shipmentNotices.find(item => item.key === key)
+  if (notice) {
+    void copyShipmentNotice(notice)
+    return
+  }
   if (key === 'shipmentNos') void copySelectedShipmentNos()
   else if (key === 'shipmentChannels') void copySelectedShipmentChannels()
   else if (key === 'deliveryWindowCopy') void copySelectedDW()
@@ -3151,14 +3262,22 @@ function handleCopyMenuSelect(key: string | number) {
   else if (key === 'preportDataCbm') void copySelectedPreportShipmentData('cbm')
   else if (key === 'latestTracking') void copySelectedLatestTracking()
   else if (key === 'trackingNumbers') void copySelectedTrackingNumbers()
+  else if (key === 'trackingNumbersWithZip') void copySelectedTrackingNumbers(true)
 }
 
-const subscribeDropdownOptions: DropdownOption[] = [
-  { label: '批量取消订阅', key: 'unsubscribe' },
+const selectedSyncBusy = computed(() => syncingRouteStatus.value || syncingDps.value ||
+  (!isPreportWorkspace.value && (syncingTracking.value || syncingCarrier.value)))
+
+const selectedSyncOptions: DropdownOption[] = [
+  { label: '更新大状态', key: 'status' },
 ]
 
-function handleSubscribeMenuSelect(key: string | number) {
-  if (key === 'unsubscribe') void handleBatchUnsubscribe()
+function handleSelectedSync(key: string | number) {
+  if (selectedSyncBusy.value || !selectedRows.value.length) return
+  if (key === 'shipment') void handleSyncSelectedFromDps()
+  else if (key === 'routeStatus') void handleSyncSelectedRouteStatus()
+  else if (!isPreportWorkspace.value && key === 'status') void handleSyncSelectedInternal()
+  else if (!isPreportWorkspace.value && key === 'carrier') void handleSyncSelectedCarrier()
 }
 
 const batchEditDropdownOptions: DropdownOption[] = [
@@ -3169,51 +3288,13 @@ function handleBatchEditMenuSelect(key: string | number) {
   if (key === 'delete') promptBatchDelete()
 }
 
-const signing = ref(false)
+const { signing, confirmSign } = useShipmentSign()
 function confirmSignOrders(rows = selectedRows.value) {
-  if (isPreportWorkspace.value || signing.value || !rows.length) return
-  if (rows.length > 50) return message.warning('每次最多签收 50 票')
-  const invalid = rows.find(row => !['2', 'IN_TRANSIT'].includes(row.statusCode ?? ''))
-  if (invalid) return message.warning(`${invalid.shipmentNo} 不在转运中，请仅勾选转运中的运单`)
-  const missing = rows.find(row => !row.waybillId?.trim())
-  if (missing) return message.warning(`${missing.shipmentNo} 缺少 DPS 运单 ID，请先更新运单`)
-  const ids = rows.map(row => row.id)
-  const modal = dialog.warning({
-    title: `确认在 DPS 签收 ${ids.length} 票订单？`,
-    content: () => h('div', { class: 'max-h-64 overflow-y-auto' },
-      rows.map(row => h('div', { key: row.id }, row.shipmentNo))),
-    positiveText: '确认签收',
-    negativeText: '取消',
-    maskClosable: false,
-    onPositiveClick: async () => {
-      if (signing.value) return false
-      signing.value = modal.loading = true
-      try {
-        const result = await signDpsOrders(ids)
-        const refreshed = result.routesRefreshed ?? 0
-        const complete = refreshed === result.count
-        const notice = complete
-          ? `已签收 ${result.count} 票，已刷新内部路由`
-          : `已签收 ${result.count} 票，内部路由已刷新 ${refreshed} 票。请手动刷新未完成的路由，无需重复签收。`
-        const signedRow = rows.length === 1 ? rows[0] : null
-        message.create(() => h('div', { class: 'flex items-center gap-2' }, [
-          notice,
-          signedRow && h(NButton, {
-            text: true, type: 'primary', onClick: () => openTrackingDrawer(signedRow, 'internal'),
-          }, () => '查看路由'),
-        ]), { type: complete ? 'success' : 'warning', duration: signedRow || !complete ? 8000 : 3500, closable: true })
-        if (ids.length === selectedRows.value.length && selectedRows.value.every(row => ids.includes(row.id))) clearSelection()
-      } catch (e) {
-        const status = (e as { status?: number })?.status
-        message.error(status && status < 500 ? apiErrorMessage(e, '签收失败') :
-          '签收结果未确认，请先在 DPS 核对，勿重复提交', { duration: 8000 })
-        return
-      } finally {
-        signing.value = false
-      }
-      await loadList()
-    },
-  })
+  if (isPreportWorkspace.value) return
+  confirmSign(rows, async ids => {
+    if (ids.length === selectedRows.value.length && selectedRows.value.every(row => ids.includes(row.id))) clearSelection()
+    await loadList()
+  }, row => openTrackingDrawer(row, 'internal'))
 }
 
 const shipmentMaintenanceOptions = computed<DropdownOption[]>(() => [
@@ -3300,6 +3381,20 @@ function handleExceptionMenuSelect(key: string | number) {
     }
     exceptionOpenShow.value = true
   } else if (key === 'close') exceptionCloseShow.value = true
+}
+
+const selectionMoreOptions = computed<DropdownOption[]>(() => [
+  { label: '分组', key: 'group', disabled: groupActionSubmitting.value, children: groupDropdownOptions },
+  ...(isPreportWorkspace.value ? [] : [
+    { label: '核对件数', key: 'checkCtns' },
+    { label: '异常处理', key: 'exception', disabled: exceptionSubmitting.value, children: exceptionDropdownOptions },
+  ]),
+])
+
+function handleSelectionMore(key: string | number) {
+  if (key === 'checkCtns') openProductCtnsCheck()
+  else if (groupDropdownOptions.some(option => option.key === key)) handleGroupMenuSelect(key)
+  else if (!isPreportWorkspace.value) handleExceptionMenuSelect(key)
 }
 
 async function onFileSelected(ev: Event) {
@@ -3982,6 +4077,8 @@ useWorkspaceRefresh(() => {
               {{ shipmentNoTokens.length }} 个单号
             </span>
           </div>
+          <NSelect v-if="!isPreportWorkspace" :value="filterPod" :options="podOptions"
+            size="small" clearable placeholder="POD 状态" style="width: 148px" @update:value="changePodFilter" />
           <NInput
             v-if="!isPreportWorkspace"
             v-model:value="searchTrackingContent"
@@ -4157,21 +4254,25 @@ useWorkspaceRefresh(() => {
 
     <div
       v-if="selectedCount > 0"
-      class="shipments-selection-bar shrink-0 flex flex-wrap items-center justify-between gap-2 rounded-lg px-3 py-2"
+      class="shipments-selection-bar shrink-0 flex flex-wrap items-center gap-2 rounded-lg px-3 py-2"
     >
       <div class="flex flex-wrap items-center gap-2">
-        <span class="shipments-selection-bar__label text-sm">
+        <span class="shipments-selection-bar__label text-sm" title="本页已选运单及件数">
           已选
           <strong class="shipments-selection-bar__count">{{ selectedCount }}</strong>
-          条（本页），共
+          票 ·
           <strong class="shipments-selection-bar__count">{{ selectedCtns }}</strong>
           件
         </span>
         <NButton size="small" quaternary @click="clearSelection">取消选择</NButton>
       </div>
-      <NSpace size="small">
+      <div class="shipments-selection-bar__actions">
+        <NButton size="small" title="仅复制选中的运单号" @click="copySelectedShipmentNos">
+          <template #icon><Hash :size="14" :stroke-width="ICON_STROKE" aria-hidden="true" /></template>
+          复制单号
+        </NButton>
         <NButtonGroup size="small">
-          <NButton title="复制标准运单明细" @click="copySelectedShipmentDetailSummary(standardDetailOptions)">
+          <NButton title="按客户偏好复制运单明细" @click="copySelectedShipmentDetailSummary({ useCustomerPreference: true })">
             <template #icon><Copy :size="14" :stroke-width="ICON_STROKE" aria-hidden="true" /></template>
             复制明细
           </NButton>
@@ -4190,27 +4291,22 @@ useWorkspaceRefresh(() => {
           </NDropdown>
         </NButtonGroup>
         <NButton
+          v-if="isPreportWorkspace"
           size="small"
           title="核对选中运单的产品箱数与运单件数，最多 50 票"
           @click="openProductCtnsCheck"
         >
           核对件数
         </NButton>
-        <NDropdown
-          trigger="hover"
-          :options="subscribeDropdownOptions"
-          @select="handleSubscribeMenuSelect"
-        >
-          <NButton
-            size="small"
-            type="primary"
-            :loading="batchSubmitting"
-            title="批量订阅轨迹更新"
-            @click="handleBatchSubscribe"
-          >
-            订阅
-          </NButton>
-        </NDropdown>
+        <NButtonGroup size="small">
+          <NButton :loading="batchSubmitting" @click="handleBatchSubscribe">订阅</NButton>
+          <NDropdown trigger="click" placement="top-end" size="small" :disabled="batchSubmitting"
+            :options="[{ label: '取消订阅', key: 'unsubscribe' }]" @select="handleBatchUnsubscribe()">
+            <NButton aria-label="订阅选项" aria-haspopup="menu" :disabled="batchSubmitting">
+              <template #icon><ChevronDown :size="14" :stroke-width="ICON_STROKE" aria-hidden="true" /></template>
+            </NButton>
+          </NDropdown>
+        </NButtonGroup>
         <NDropdown
           trigger="hover"
           :options="batchEditDropdownOptions"
@@ -4224,85 +4320,58 @@ useWorkspaceRefresh(() => {
             批量修改
           </NButton>
         </NDropdown>
-        <NDropdown
-          trigger="click"
-          :options="shipmentMaintenanceOptions"
-          @select="handleShipmentMaintenanceSelect"
-        >
+        <NDropdown trigger="click" placement="top-end" size="small"
+          :options="shipmentMaintenanceOptions" @select="handleShipmentMaintenanceSelect">
           <NButton size="small" icon-placement="right" aria-haspopup="menu">
-            <template #icon><ChevronDown :size="16" :stroke-width="ICON_STROKE" aria-hidden="true" /></template>
+            <template #icon><ChevronDown :size="14" :stroke-width="ICON_STROKE" aria-hidden="true" /></template>
             运单维护
           </NButton>
         </NDropdown>
-        <template v-if="!isPreportWorkspace">
-          <NButton
-            size="small"
-            :loading="syncingTracking"
-            title="含已签收，只更新运单大状态，保留原有路由和明细状态"
-            @click="handleSyncSelectedInternal"
-          >
-            更新选中大状态
-          </NButton>
-          <NButton
-            size="small"
-            type="primary"
-            :loading="syncingCarrier"
-            title="含已签收；按勾选运单号同步"
-            @click="handleSyncSelectedCarrier"
-          >
-            更新选中承运商轨迹
-          </NButton>
-        </template>
-        <NButton
-          size="small"
-          :loading="syncingRouteStatus"
-          title="同步选中运单的内部路由、DPS 路由 ID 和明细状态（需已有 DPS 运单 ID）"
-          @click="handleSyncSelectedRouteStatus"
-        >
-          更新选中内部路由
+        <NButton size="small" :type="isPreportWorkspace ? 'primary' : 'default'"
+          :loading="syncingDps" :disabled="selectedSyncBusy" @click="handleSelectedSync('shipment')">
+          更新选中运单
         </NButton>
+        <NButtonGroup v-if="!isPreportWorkspace" size="small">
+          <NButton
+            type="primary"
+            :disabled="selectedSyncBusy"
+            :loading="syncingCarrier || syncingTracking"
+            title="更新选中运单的承运商轨迹，含已签收"
+            @click="handleSelectedSync('carrier')"
+          >
+            更新轨迹
+          </NButton>
+          <NDropdown trigger="click" placement="top-end" size="small" :options="selectedSyncOptions"
+            :disabled="selectedSyncBusy" @select="handleSelectedSync">
+            <NButton type="primary" aria-label="更多更新选项" aria-haspopup="menu" :disabled="selectedSyncBusy">
+              <template #icon><ChevronDown :size="14" :stroke-width="ICON_STROKE" aria-hidden="true" /></template>
+            </NButton>
+          </NDropdown>
+        </NButtonGroup>
+        <NButton v-if="!isPreportWorkspace" size="small" :loading="syncingRouteStatus"
+          :disabled="selectedSyncBusy" title="更新内部路由和明细状态"
+          @click="handleSelectedSync('routeStatus')">更新内部路由</NButton>
         <NButton size="small" :disabled="!selectedRows.length" @click="batchRouteRows = [...selectedRows]">
           批量路由
         </NButton>
-        <NButton v-if="!isPreportWorkspace" size="small" type="primary" secondary
+        <NButton v-if="!isPreportWorkspace" size="small"
           :disabled="!selectedRows.length || selectedRows.length > 50" title="预览并补录 1 至 50 票转单号"
           @click="trackingRouteIds = selectedRows.map(row => row.id)">补录转单号</NButton>
-        <NButton
-          size="small"
-          :loading="syncingDps"
-          title="从 DPS shipment_queryByOrder 拉取并更新选中运单（整单，含 waybillId）"
-          @click="handleSyncSelectedFromDps"
-        >
-          更新选中运单
-        </NButton>
-        <NDropdown
-          trigger="hover"
-          :options="downloadDropdownOptions"
-          @select="handleDownloadMenuSelect"
-        >
-          <NButton
-            size="small"
-            :loading="downloadingDpsExport"
-            title="DPS 货箱 / 唛头 / 唛头（重命名）/ 箱单发票（需 waybillId）；唛头（自生成）本地出 PDF"
-            @click="handleDownloadSelectedCargoData"
-          >
+        <NDropdown trigger="click" placement="top-end" size="small" :disabled="downloadingDpsExport"
+          :options="downloadDropdownOptions" @select="handleDownloadMenuSelect">
+          <NButton size="small" icon-placement="right" aria-haspopup="menu" :loading="downloadingDpsExport">
+            <template #icon><ChevronDown :size="14" :stroke-width="ICON_STROKE" aria-hidden="true" /></template>
             下载
           </NButton>
         </NDropdown>
-        <NDropdown trigger="hover" :options="groupDropdownOptions" @select="handleGroupMenuSelect">
-          <NButton size="small" :loading="groupActionSubmitting" @click="openGroupAction('create')">
-            分组
+        <NDropdown trigger="click" placement="top-end" size="small"
+          :options="selectionMoreOptions" @select="handleSelectionMore">
+          <NButton size="small" icon-placement="right" aria-haspopup="menu">
+            <template #icon><ChevronDown :size="14" :stroke-width="ICON_STROKE" aria-hidden="true" /></template>
+            更多
           </NButton>
         </NDropdown>
-        <NDropdown
-          v-if="!isPreportWorkspace"
-          trigger="hover"
-          :options="exceptionDropdownOptions"
-          @select="handleExceptionMenuSelect"
-        >
-          <NButton size="small" :loading="exceptionSubmitting">异常处理</NButton>
-        </NDropdown>
-      </NSpace>
+      </div>
     </div>
 
     <ShipmentBatchEditModal
@@ -4365,6 +4434,7 @@ useWorkspaceRefresh(() => {
     </div>
 
     <ShipmentFormModal
+      @batch-create="handleBatchCreate"
       :show="modalShow"
       :mode="modalMode"
       :initial="editingRow"
@@ -4443,7 +4513,10 @@ useWorkspaceRefresh(() => {
       @save="handleAmazonRefSave"
     />
 
+    <ShipmentPodBatch ref="podBatch" @finished="loadList" />
     <ShipmentTrackingDrawer
+      @pod-checked="filterPod && loadList()"
+      @signed="loadList"
       v-model:show="trackingDrawerShow"
       :shipment="trackingDrawerShipment"
       :initial-tab="trackingDrawerTab"
@@ -4512,6 +4585,20 @@ useWorkspaceRefresh(() => {
       :excluded-keys="isPreportWorkspace ? PREPORT_EXCLUDED_COLUMN_KEYS : ['commerceMarks']"
     />
 
+    <NModal v-model:show="folderSettingsOpen" preset="card" title="下载位置设置" style="width: min(470px, 94vw)">
+      <div class="space-y-3">
+        <div v-for="key in folderKeys" :key="key" class="flex items-center gap-3">
+          <span class="w-16 shrink-0 text-sm">{{ folderLabels[key] }}</span>
+          <span class="min-w-0 flex-1 truncate text-sm" :title="directories[key]?.name">
+            {{ directories[key]?.name || '浏览器下载' }}
+          </span>
+          <NButton size="small" @click="changeDirectory(key)">
+            {{ directories[key] ? '更换' : '选择文件夹' }}
+          </NButton>
+          <NButton v-if="directories[key]" size="small" text @click="changeDirectory(key, true)">恢复默认</NButton>
+        </div>
+      </div>
+    </NModal>
     <ShipmentMarkRenameModal
       v-model:show="markRenameShow"
       :preview-row="selectedRows[0] ?? null"
@@ -4929,10 +5016,19 @@ useWorkspaceRefresh(() => {
 }
 
 .shipments-selection-bar {
-  border: 1px solid color-mix(in srgb, var(--color-accent) 40%, var(--color-border));
-  background: color-mix(in srgb, var(--color-accent) 14%, var(--color-elevated));
+  border: 1px solid color-mix(in srgb, var(--color-accent) 22%, var(--color-border));
+  background: color-mix(in srgb, var(--color-accent) 6%, var(--color-elevated));
   color: var(--color-fg);
-  box-shadow: var(--panel-inset-shadow);
+}
+
+.shipments-selection-bar__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  margin-inline-start: auto;
+  max-width: 100%;
+  gap: 6px 8px;
 }
 
 .shipments-selection-bar__label {

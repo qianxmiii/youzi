@@ -40,36 +40,36 @@ export async function runDpsExportJob(
     renameSeparator?: string
     renameFolder?: string
     renameCountryLang?: 'en' | 'zh'
+    save: (blob: Blob, filename: string) => Promise<string>
     onProgress: (status: DpsExportJobStatus) => void
   },
-): Promise<{ blob: Blob; filename: string }> {
+): Promise<void> {
   const task = startTask(`导出 ${DPS_EXPORT_TITLES[exportType]}`)
   try {
-  const { jobId } = await api<{ jobId: string }>('/api/v1/shipments/dps-export-jobs', {
-    method: 'POST',
-    body: {
-      exportType,
-      ids: shipmentIds,
-      ...(options.splitSpec?.trim() ? { splitSpec: options.splitSpec.trim() } : {}),
-      ...(options.renameFields?.length ? { renameFields: options.renameFields } : {}),
-      ...(options.renameSeparator ? { renameSeparator: options.renameSeparator } : {}),
-      ...(options.renameFolder ? { renameFolder: options.renameFolder } : {}),
-      ...(options.renameCountryLang ? { renameCountryLang: options.renameCountryLang } : {}),
-    },
-  })
+    const { jobId } = await api<{ jobId: string }>('/api/v1/shipments/dps-export-jobs', {
+      method: 'POST',
+      body: {
+        exportType,
+        ids: shipmentIds,
+        ...(options.splitSpec?.trim() ? { splitSpec: options.splitSpec.trim() } : {}),
+        ...(options.renameFields?.length ? { renameFields: options.renameFields } : {}),
+        ...(options.renameSeparator ? { renameSeparator: options.renameSeparator } : {}),
+        ...(options.renameFolder ? { renameFolder: options.renameFolder } : {}),
+        ...(options.renameCountryLang ? { renameCountryLang: options.renameCountryLang } : {}),
+      },
+    })
 
-  for (;;) {
-    const status = await api<DpsExportJobStatus>(
-      `/api/v1/shipments/dps-export-jobs/${encodeURIComponent(jobId)}`,
-    )
-    task.progress = status.progress
-    task.message = status.message
-    options.onProgress(status)
-    if (status.failed) {
-      throw new Error(status.error?.trim() || status.message || '导出失败')
-    }
-    if (status.done) {
-      try {
+    for (;;) {
+      const status = await api<DpsExportJobStatus>(
+        `/api/v1/shipments/dps-export-jobs/${encodeURIComponent(jobId)}`,
+      )
+      task.progress = status.progress
+      task.message = status.message
+      options.onProgress(status)
+      if (status.failed) {
+        throw new Error(status.error?.trim() || status.message || '导出失败')
+      }
+      if (status.done) {
         const response = await api.raw<Blob, 'blob'>(
           `/api/v1/shipments/dps-export-jobs/${encodeURIComponent(jobId)}/download`,
           {
@@ -77,22 +77,18 @@ export async function runDpsExportJob(
             responseType: 'blob',
             timeout: 600_000,
           },
-        )
+        ).catch(e => readBlobApiError(e, '下载导出文件失败'))
         const blob = response._data as Blob
         const filename =
           parseDownloadFilename(response.headers.get('content-disposition')) ||
           status.filename ||
           'download.bin'
-        options.onProgress({ ...status, progress: 100, message: '下载完成' })
-        task.message = `已下载 ${filename}`
+        task.message = await options.save(blob, filename)
         finishTask(task)
-        return { blob, filename }
-      } catch (e) {
-        return readBlobApiError(e, '下载导出文件失败')
+        return
       }
+      await sleep(POLL_MS)
     }
-    await sleep(POLL_MS)
-  }
   } catch (error) {
     task.message = error instanceof Error ? error.message : '导出失败'
     finishTask(task, true)

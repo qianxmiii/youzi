@@ -3,7 +3,7 @@ import type { Shipment } from '@/types/shipment'
 import { formatShipmentDetailSummaryLine } from '@/utils/shipmentCopyFormat'
 
 export function formatShipmentDWCopyText(row: Shipment, window: string): string {
-  return `${formatShipmentDetailSummaryLine(row)}\n${window}`
+  return `${formatShipmentDetailSummaryLine(row, { useCustomerPreference: true })}\n${window}`
 }
 
 /** Bound request concurrency and preserve selection order, regardless of response order. */

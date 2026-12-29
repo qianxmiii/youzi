@@ -43,6 +43,8 @@ export const api = withReadableErrors(ofetch.create({
   onResponse({ request, options, response }) {
     if (!response.ok || !/^(POST|PUT|PATCH|DELETE)$/i.test(options.method || '')) return
     const path = (typeof request === 'string' ? request : request.url).split('?')[0]
+    // 批量核查结束后由运单页统一刷新，避免逐票触发工作台请求。
+    if (path.endsWith('/pod/check')) return
     if (/\/api\/v1\/(shipments|commerce-marks|shipment-groups|shipment-sla-alerts|shipment-exception-followups|shipment-tracking-time-candidates|bills-of-lading|vessel-schedules|channels|admin\/code-tables)(\/|$)/.test(path)
       && !/\/([^/]*preview|export|export-templates|download-dps-packinglist)(\/|$)/.test(path)) invalidateWorkspace()
   },

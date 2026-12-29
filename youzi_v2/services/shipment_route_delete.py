@@ -17,16 +17,7 @@ from .tracking_time_writeback import recalculate_for_shipment
 logger = logging.getLogger(__name__)
 
 
-@serialized_sync
-def delete_route(shipments, tracking, config_path, shipment_id, log_id):
-    shipment = shipments.get_by_id(shipment_id)
-    if shipment is None:
-        raise HTTPException(404, "运单不存在")
-    shipment_no = shipment["shipmentNo"]
-    node = tracking.get_dps_node(shipment_no, log_id)
-    if node is None:
-        raise HTTPException(404, "这条内部路由没有可删除的 DPS 路由 ID")
-
+def delete_dps_route_node(config_path, node_id: str):
     config = load_config_json(config_path)
     block = config.get("dps_deleteRouteByID")
     if not isinstance(block, dict) or not str(block.get("url") or "").strip():
@@ -37,7 +28,6 @@ def delete_route(shipments, tracking, config_path, shipment_id, log_id):
     if not authorization:
         raise ValueError("请配置 DPS 授权")
     timeout = min(60, max(1, int(block.get("timeout") or 30)))
-    node_id = node["dps_node_id"].strip()
     base = urlsplit(block["url"].strip())
     url = urlunsplit(base._replace(path=f"{base.path.rstrip('/')}/{quote(node_id, safe='')}"))
 
@@ -58,6 +48,20 @@ def delete_route(shipments, tracking, config_path, shipment_id, log_id):
                 raise HTTPException(502, "DPS 未确认删除成功，请刷新轨迹后核对")
     except (requests.RequestException, ValueError) as exc:
         raise HTTPException(502, "DPS 删除结果待核对，请刷新轨迹后再操作") from exc
+
+
+@serialized_sync
+def delete_route(shipments, tracking, config_path, shipment_id, log_id):
+    shipment = shipments.get_by_id(shipment_id)
+    if shipment is None:
+        raise HTTPException(404, "运单不存在")
+    shipment_no = shipment["shipmentNo"]
+    node = tracking.get_dps_node(shipment_no, log_id)
+    if node is None:
+        raise HTTPException(404, "这条内部路由没有可删除的 DPS 路由 ID")
+
+    node_id = node["dps_node_id"].strip()
+    delete_dps_route_node(config_path, node_id)
 
     try:
         tracking.delete_dps_node(shipment_no, node_id)

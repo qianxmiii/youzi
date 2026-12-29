@@ -115,6 +115,7 @@ def sync_route_status_by_waybill_ids(
     *,
     log: LogFn | None = None,
     removed_node: tuple[str, str | None, str] | None = None,
+    validate_nodes: Callable[[list[dict[str, Any]]], None] | None = None,
 ) -> dict[str, Any]:
     """
     对本地已有 waybill_id 的运单拉取明细节点，同步完整轨迹、明细状态和阶段时间。
@@ -141,6 +142,13 @@ def sync_route_status_by_waybill_ids(
     customs_opened = 0
     customs_closed = 0
     errors: list[str] = []
+    route_issues: list[dict[str, str]] = []
+
+    def record_issue(sn: str, message: str) -> None:
+        # 选中同步最多 200 票，完整记录需核对的单号。全量同步仍只返回原有摘要。
+        if shipment_nos:
+            route_issues.append({"shipmentNo": sn, "message": message})
+
     not_local = 0
     database = shipments_repo._database
     tracking_repo = TrackingLogsRepository(database)
@@ -154,6 +162,7 @@ def sync_route_status_by_waybill_ids(
             retry_item()
             not_local += 1
             failed += 1
+            record_issue(sn, "本地无此运单")
             if len(errors) < 20:
                 errors.append(f"{sn}: 本地无此运单")
             continue
@@ -167,10 +176,13 @@ def sync_route_status_by_waybill_ids(
         if not waybill_id:
             skipped_no_waybill += 1
             skipped_no_waybill_nos.append(sn)
+            record_issue(sn, "缺少 DPS 运单 ID，请先更新运单")
             continue
 
         try:
             nodes = query_waybill_route_info(config_path, waybill_id)
+            if validate_nodes:
+                validate_nodes(nodes)
             if removed_node and any(str(node.get("id") or "").strip() == removed_node[0] for node in nodes):
                 raise ValueError("DPS 轨迹仍在刷新，请稍后核对删除结果")
         except DpsAuthorizationExpired:
@@ -178,13 +190,16 @@ def sync_route_status_by_waybill_ids(
         except Exception as exc:  # noqa: BLE001
             retry_item()
             failed += 1
+            reason = "查询内部路由失败，请稍后重试" if shipment_nos else str(exc)
+            record_issue(sn, reason)
             if len(errors) < 20:
-                errors.append(f"{sn}: {exc}")
-            out(f"[DPS明细状态] 失败 {sn}: {exc}")
+                errors.append(f"{sn}: {reason}")
+            out(f"[DPS明细状态] 失败 {sn}: {reason}")
             continue
 
         if not nodes and not removed_node:
             empty += 1
+            record_issue(sn, "DPS 未返回内部路由")
             out(f"[DPS明细状态] {sn} 接口无节点")
             continue
 
@@ -308,6 +323,7 @@ def sync_route_status_by_waybill_ids(
         "notLocal": not_local,
         "missingWaybillId": skipped_no_waybill,
         "missingWaybillIdNos": skipped_no_waybill_nos[:50],
+        "routeIssues": route_issues,
         "customsExceptionOpened": customs_opened,
         "customsExceptionClosed": customs_closed,
         "errors": errors,

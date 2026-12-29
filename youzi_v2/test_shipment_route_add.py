@@ -130,6 +130,15 @@ class RouteAddTests(unittest.TestCase):
         information = {'status': '100', 'nodeTime': '2026-11-20 11:00:00'}
         self.assertEqual(pick_latest_milestone_from_nodes([information, milestone]), ('ARRIVED_POD', milestone))
 
+    def test_export_declaration_is_distinct_from_release(self):
+        declaration = {"status": "204", "nodeTime": "2026-01-02 12:00:00"}
+        outbound = {"status": "203", "nodeTime": "2026-01-01 12:00:00"}
+        release = {"status": "205", "nodeTime": "2026-01-03 12:00:00"}
+        self.assertEqual(pick_latest_milestone_from_nodes([outbound, declaration]),
+                         ("EXPORT_CUSTOMS_DECLARATION", declaration))
+        self.assertEqual(pick_latest_milestone_from_nodes([declaration, release]),
+                         ("EXPORT_CUSTOMS_RELEASE", release))
+
     def test_unresolved_appointment_date_cannot_be_sent(self):
         with patch('youzi_v2.services.shipment_route_add.requests.request') as request:
             for placeholder, field in (

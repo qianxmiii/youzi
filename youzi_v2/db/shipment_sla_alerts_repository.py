@@ -385,6 +385,7 @@ def _alert_to_api(
         out["netDaysInTransit"] = max(0, int(total_days) - exc_days)
     for key in (
         "customer",
+        "countryCode",
         "destinationPort",
         "atd",
         "ata",
@@ -396,10 +397,12 @@ def _alert_to_api(
         "latestTrackingDesc",
         "latestTrackingTime",
         "channelNameZh",
+        "routeNameZh",
         "carrierNameZh",
     ):
         col = {
             "customer": "customer",
+            "countryCode": "country_code",
             "destinationPort": "destination_port_code",
             "atd": "atd",
             "ata": "ata",
@@ -411,6 +414,7 @@ def _alert_to_api(
             "latestTrackingDesc": "latest_tracking_desc",
             "latestTrackingTime": "latest_tracking_time",
             "channelNameZh": "channel_name_zh",
+            "routeNameZh": "route_name_zh",
             "carrierNameZh": "carrier_name_zh",
         }[key]
         if col in row.keys():
@@ -830,6 +834,9 @@ class ShipmentSlaAlertsRepository:
         has_exception: bool | None = None,
         exception_code: str | None = None,
         channel_code: str | None = None,
+        channel_codes: list[str] | None = None,
+        country_code: str | None = None,
+        export_all: bool = False,
         carrier_code: str | None = None,
         customer: str | None = None,
         search: str | None = None,
@@ -858,9 +865,13 @@ class ShipmentSlaAlertsRepository:
         if status:
             conditions.append("a.status = ?")
             params.append(status.strip())
-        if channel_code:
-            conditions.append("a.channel_code = ?")
-            params.append(channel_code.strip())
+        codes = {c.strip() for c in [channel_code, *(channel_codes or [])] if c and c.strip()}
+        if codes:
+            conditions.append("a.channel_code IN (" + ",".join("?" for _ in codes) + ")")
+            params.extend(sorted(codes))
+        if country_code:
+            conditions.append("TRIM(s.country_code) = ? COLLATE NOCASE")
+            params.append(country_code.strip())
         if carrier_code:
             conditions.append("s.carrier_code = ?")
             params.append(carrier_code.strip())
@@ -895,7 +906,7 @@ class ShipmentSlaAlertsRepository:
         with self._database.lock:
             rows = self._conn.execute(
                 f"""
-                SELECT a.*, s.customer, s.destination_port_code, s.atd, s.ata, s.warehouse_entry_time,
+                SELECT a.*, s.customer, s.country_code, s.destination_port_code, s.atd, s.ata, s.warehouse_entry_time,
                        s.expected_delivery_time,
                        s.delivered_time, s.route_status, s.status_code, s.exception_code,
                        s.exception_opened_time,
@@ -903,6 +914,7 @@ class ShipmentSlaAlertsRepository:
                        {LATEST_INTERNAL_LOG_TIME} AS latest_tracking_time,
                        s.latest_tracking_time AS summary_tracking_time, s.carrier_code AS ship_carrier_code,
                        cc.name_zh AS channel_name_zh,
+                       rs.name_zh AS route_name_zh,
                        COALESCE(NULLIF(TRIM(crc.name_zh), ''), NULLIF(TRIM(crc_by_id.name_zh), ''))
                            AS carrier_name_zh,
                        COALESCE(ec.name_zh, s.exception_code) AS exception_name_zh,
@@ -914,6 +926,7 @@ class ShipmentSlaAlertsRepository:
                 INNER JOIN {SHIPMENTS_TABLE} s ON s.id = a.shipment_id
                 {LATEST_INTERNAL_LOG_JOIN}
                 LEFT JOIN channel_codes cc ON cc.code = a.channel_code
+                LEFT JOIN shipment_route_status_codes rs ON rs.code = s.route_status
                 LEFT JOIN {CARRIER_CODES_TABLE} crc ON crc.code = s.carrier_code
                 LEFT JOIN {CARRIER_CODES_TABLE} crc_by_id ON crc.code IS NULL
                     AND TRIM(COALESCE(s.carrier_code, '')) != ''
@@ -949,7 +962,7 @@ class ShipmentSlaAlertsRepository:
         # 全量筛选/合并完成后排序，再分页；不改变顶栏通知的原有优先级。
         items.sort(key=_overdue_days_desc_sort_key)
         total = len(items)
-        page = items[offset : offset + limit]
+        page = items if export_all else items[offset : offset + limit]
         return {
             "items": page,
             "total": total,

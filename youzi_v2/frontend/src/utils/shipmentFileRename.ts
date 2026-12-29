@@ -13,7 +13,10 @@ export type RenamePlanItem = {
   /** 预览用相对路径，如 `A组/xxx.pdf` 或 `子目录/xxx.pdf` */
   targetPath: string
   shipmentNo: string
-  status: 'ready' | 'skip-same' | 'conflict' | 'missing-excel'
+  status: 'ready' | 'skip-same' | 'conflict' | 'missing-excel' | 'unmatched' | 'ambiguous'
+  warning?: string
+  unmatchedNos?: string[]
+  ambiguousNos?: string[]
 }
 
 export type ShipmentRenameMapItem = {
@@ -118,10 +121,11 @@ type DirWithEntries = DirHandle & {
   entries: () => AsyncIterableIterator<[string, FileSystemHandle]>
 }
 
-/** 递归列出根目录下全部文件（含子文件夹）。 */
+/** 默认递归扫描，关闭时不进入子文件夹。 */
 export async function listDirectoryFiles(
   dir: DirHandle,
   prefix = '',
+  includeSubfolders = true,
 ): Promise<ListedFile[]> {
   const out: ListedFile[] = []
   const anyDir = dir as DirWithEntries
@@ -129,7 +133,7 @@ export async function listDirectoryFiles(
     const relativePath = joinRel(prefix, name)
     if (handle.kind === 'file') {
       out.push({ relativePath, fileName: name })
-    } else if (handle.kind === 'directory') {
+    } else if (includeSubfolders && handle.kind === 'directory') {
       const nested = await listDirectoryFiles(handle as DirHandle, relativePath)
       out.push(...nested)
     }
@@ -139,8 +143,8 @@ export async function listDirectoryFiles(
 
 /** @deprecated 使用 listDirectoryFiles；仅根目录文件名（兼容旧调用） */
 export async function listDirectoryFileNames(dir: DirHandle): Promise<string[]> {
-  const files = await listDirectoryFiles(dir)
-  return files.filter((f) => !f.relativePath.includes('/')).map((f) => f.fileName)
+  const files = await listDirectoryFiles(dir, '', false)
+  return files.map((f) => f.fileName)
 }
 
 async function resolveDir(
@@ -176,8 +180,9 @@ async function targetExists(dir: DirHandle, folderName: string, newName: string)
     const parent = await resolveDir(dir, folderName, { create: false })
     await parent.getFileHandle(newName)
     return true
-  } catch {
-    return false
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'NotFoundError') return false
+    throw error
   }
 }
 
@@ -212,32 +217,52 @@ async function moveFileToTarget(
   }
 
   const file = await handle.getFile()
+  if (await targetExists(root, destDir, newName)) throw new Error('目标已存在')
   const newHandle = await destParent.getFileHandle(newName, { create: true })
   const writable = await newHandle.createWritable()
   await writable.write(await file.arrayBuffer())
   await writable.close()
+  if ((await newHandle.getFile()).size !== file.size) throw new Error('写入不完整，已保留原文件')
+  const current = await sourceParent.getFileHandle(oldName)
+  if (!(await current.isSameEntry(handle)) || (await current.getFile()).lastModified !== file.lastModified) {
+    throw new Error('源文件已变化，已保留原文件')
+  }
   await sourceParent.removeEntry(oldName)
+}
+
+export function matchedShipmentNos(plans: RenamePlanItem[]): string[] {
+  const numbers = plans.flatMap(plan => {
+    if (plan.status === 'ambiguous') return plan.ambiguousNos ?? []
+    if (plan.status === 'unmatched' || plan.status === 'missing-excel') return []
+    return [plan.shipmentNo]
+  })
+  return [...new Set(numbers.filter(Boolean))]
 }
 
 export async function applyRenamePlans(
   dir: DirHandle,
   plans: RenamePlanItem[],
-): Promise<{ ok: number; failed: { oldName: string; message: string }[] }> {
+) {
   let ok = 0
+  const successfulNos = new Set<string>()
+  const failedNos = new Set<string>()
   const failed: { oldName: string; message: string }[] = []
   for (const plan of plans) {
     if (plan.status !== 'ready') continue
     try {
       await moveFileToTarget(dir, plan.sourcePath, plan.folderName, plan.newName)
       ok += 1
+      successfulNos.add(plan.shipmentNo)
     } catch (e) {
+      failedNos.add(plan.shipmentNo)
       failed.push({
         oldName: plan.sourcePath,
         message: e instanceof Error ? e.message : String(e),
       })
     }
   }
-  return { ok, failed }
+  // 同票多份只要有一份失败，整票就归入待处理的失败名单。
+  return { ok, failed, successfulNos: [...successfulNos].filter(no => !failedNos.has(no)), failedNos: [...failedNos] }
 }
 
 export function supportsDirectoryPicker(): boolean {

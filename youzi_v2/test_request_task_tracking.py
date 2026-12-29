@@ -8,6 +8,19 @@ from .db.task_history import ensure_schema, save_task, list_tasks
 from .services.request_task_tracking import RequestTaskTrackingMiddleware, active_ids, complete
 
 class RequestTaskTests(unittest.TestCase):
+    def test_route_issues_are_not_product_checks_or_duplicate_errors(self):
+        issues = [{"shipmentNo": "EXAMPLE", "message": "DPS 未返回内部路由"}]
+        result = {"routeIssues": issues, "total": 1, "empty": 1, "failed": 0}
+        task = complete({}, result, 200)
+        self.assertEqual(task["resultKind"], "route")
+        self.assertEqual(task["rows"], issues)
+        self.assertEqual(task["state"], "failed")
+        self.assertIn("需核对 1", task["message"])
+        self.assertIn("EXAMPLE：DPS 未返回内部路由", task["details"])
+        result.update(failed=1, errors=["EXAMPLE: PRIVATE_RESPONSE"])
+        self.assertNotIn("PRIVATE_RESPONSE", str(complete({}, result, 200)))
+        self.assertEqual(complete({}, {"routeIssues": [], "updated": 1}, 200)["state"], "done")
+
     def test_backend_running_and_completion(self):
         conn=sqlite3.connect(':memory:')
         db=SimpleNamespace(conn=conn,lock=threading.RLock())

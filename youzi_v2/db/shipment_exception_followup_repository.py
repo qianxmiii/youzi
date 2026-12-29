@@ -73,11 +73,12 @@ class ShipmentExceptionFollowupRepository:
             rows = self._conn.execute(
                 f"""
                 SELECT s.id, s.shipment_no, s.exception_code, s.exception_opened_time,
-                       s.customer, s.atd, {LATEST_INTERNAL_LOG_TIME} AS latest_tracking_time,
+                       s.customer, s.country_code, s.channel_code, cc.name_zh AS channel_name_zh, s.atd, {LATEST_INTERNAL_LOG_TIME} AS latest_tracking_time,
                        COALESCE(ec.name_zh, s.exception_code) AS exception_name_zh,
                        p.status AS followup_status, p.waiting_for, p.next_date AS followup_date
                 FROM {SHIPMENTS_TABLE} s
                 {LATEST_INTERNAL_LOG_JOIN}
+                LEFT JOIN channel_codes cc ON cc.code = s.channel_code
                 LEFT JOIN {EXCEPTION_CODES_TABLE} ec ON ec.code = s.exception_code
                 {_PLAN_JOIN}
                 WHERE s.exception_code IS NOT NULL AND TRIM(s.exception_code) != ''

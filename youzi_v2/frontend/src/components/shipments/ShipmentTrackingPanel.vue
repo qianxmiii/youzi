@@ -143,7 +143,10 @@ async function reloadInternalTracking() {
   await load()
 }
 
-defineExpose({ reloadInternalTracking })
+defineExpose({
+  reloadInternalTracking,
+  updating: computed(() => syncingInternal.value || syncingCarrier.value || !!deletingLogId.value),
+})
 
 onMounted(() => {
   resetForShipment()

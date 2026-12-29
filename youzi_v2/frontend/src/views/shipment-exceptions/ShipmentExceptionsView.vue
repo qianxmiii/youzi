@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { useWorkspaceRefresh } from '@/composables/useWorkspaceRefresh'
+import { invalidateWorkspace, useWorkspaceRefresh } from '@/composables/useWorkspaceRefresh'
+import { useDictLabels } from '@/composables/useDictLabels'
 import { carrierVisible } from '@/composables/useCarrierPrivacy'
 import {
   NButton,
@@ -26,7 +27,8 @@ import { useRoute, useRouter } from 'vue-router'
 import ManualExceptionsPanel from '@/components/shipments/ManualExceptionsPanel.vue'
 import ExceptionStatusBadge from '@/components/common/ExceptionStatusBadge.vue'
 import ShipmentTrackingDrawer from '@/components/shipments/ShipmentTrackingDrawer.vue'
-import { getShipment, getShipmentFilterOptions, syncTracking, type ShipmentFilterOptions } from '@/api/shipments'
+import { listCodeTableRows } from '@/api/codeTables'
+import { getShipment, getShipmentFilterOptions, syncShipmentsRouteStatusFromDps, syncTracking, type ShipmentFilterOptions } from '@/api/shipments'
 import {
   followUpShipmentSlaAlert,
   batchFollowUpShipmentSlaAlerts,
@@ -35,6 +37,8 @@ import {
   convertShipmentSlaAlert,
   evaluateShipmentSlaAlerts,
   listShipmentSlaAlerts,
+  exportShipmentSlaAlerts,
+  type SlaListParams,
   getShipmentSlaSummary,
   resolveShipmentSlaAlert,
   slaRelatedAlertIds,
@@ -45,6 +49,7 @@ import {
 import type { Shipment } from '@/types/shipment'
 import { formatAbsoluteDateTime, formatRelativeTime } from '@/utils/formatDateTime'
 import { buildChannelSelectOptions } from '@/utils/channelFilterOptions'
+import { downloadBlob } from '@/utils/downloadBlob'
 import { ICON_STROKE } from '@/constants/icons'
 import { notifyTrackingSyncResult } from '@/utils/trackingSyncNotify'
 import { usePendingShipmentSlaAlertCount } from '@/composables/usePendingShipmentSlaAlertCount'
@@ -70,12 +75,14 @@ const loading = ref(false)
 const scanning = ref(false)
 const batchSubmitting = ref(false)
 const syncingTracking = ref(false)
+const syncingRoutes = ref(false)
 const items = ref<ShipmentSlaAlert[]>([])
 const total = ref(0)
 const page = ref(1)
 const pageSize = ref(50)
 const checkedRowKeys = ref<string[]>([])
 const manualExceptionCount = ref(0)
+const manualPanel = ref<InstanceType<typeof ManualExceptionsPanel> | null>(null)
 const severeOverdueCount = ref(0)
 const overdueCount = ref(0)
 const warningSoonCount = ref(0)
@@ -104,7 +111,10 @@ const riskDescription = computed(() => ({
   warning_soon: '已进入提前预警期，尚未超时，留意后续进度。',
 })[filterRiskLevel.value])
 const filterStatus = ref<string | null>(null)
-const filterChannelCode = ref<string | null>(null)
+const filterChannels = ref<string[]>([])
+const filterCountry = ref<string | null>(null)
+const filterCustomer = ref<string | null>(null)
+const exporting = ref(false)
 const filterShowHistory = ref(false)
 const search = ref('')
 const trackingDrawerShow = ref(false)
@@ -159,6 +169,15 @@ const statusOptions = [
   { label: '已忽略', value: 'ignored' },
 ]
 
+const { loadDictTypes, dictLabel } = useDictLabels()
+const countryNames = ref(new Map<string, string>())
+function countryLabel(raw?: string | null) {
+  return countryNames.value.get(raw?.trim().toUpperCase() ?? '') || dictLabel('country_code', raw)
+}
+const countryOptions = computed(() => filterOptions.value.countryCodes.map(value => ({
+  label: countryLabel(value), value,
+})))
+const customerOptions = computed(() => filterOptions.value.customers.map(value => ({ label: value, value })))
 const channelCodeOptions = computed(() =>
   buildChannelSelectOptions(filterOptions.value.channels, filterOptions.value.channelCodes),
 )
@@ -214,8 +233,8 @@ function clearSelection() {
   checkedRowKeys.value = []
 }
 
-async function copySelectedShipmentNos() {
-  const nos = selectedShipmentNos.value
+async function copyShipmentNos(numbers: string[]) {
+  const nos = [...new Set(numbers.map(no => no?.trim()).filter(Boolean))]
   if (!nos.length) {
     message.warning('请先勾选记录')
     return
@@ -225,6 +244,38 @@ async function copySelectedShipmentNos() {
     message.success(`已复制 ${nos.length} 个运单号`)
   } catch {
     message.error('复制失败，请检查浏览器权限')
+  }
+}
+
+async function updateSelectedRoutes(numbers: string[]) {
+  if (syncingRoutes.value || syncingTracking.value || batchSubmitting.value) return
+  // 空数组会触发全量同步，选中操作必须拦截。
+  const nos = [...new Set(numbers.map(no => no?.trim()).filter(Boolean))]
+  if (!nos.length || nos.length > 200) {
+    message.warning('请勾选 1 至 200 票有效运单')
+    return
+  }
+  const source = attentionTabs.value.find(tab => tab.value === selectedAttentionTab.value)?.label || '异常跟踪'
+  syncingRoutes.value = true
+  try {
+    const result = await syncShipmentsRouteStatusFromDps(nos, `${source} · 更新内部路由`)
+    const counts = [`内部路由共 ${result.total} 票`, `更新 ${result.updated}`, `无变化 ${result.unchanged}`]
+    if (result.customsExceptionClosed) counts.push(`解除清关异常 ${result.customsExceptionClosed}`)
+    if (result.customsExceptionOpened) counts.push(`新增清关异常 ${result.customsExceptionOpened}`)
+    if (result.missingWaybillId) counts.push(`缺少 DPS 运单 ID ${result.missingWaybillId}`)
+    if (result.empty) counts.push(`无轨迹 ${result.empty}`)
+    if (result.failed) counts.push(`失败 ${result.failed}`)
+    if (result.failed || result.empty || result.missingWaybillId) {
+      message.warning(`${counts.join('，')}。请在任务中心查看明细`, { duration: 6000 })
+    } else {
+      message.success(counts.join('，'))
+    }
+  } catch (e) {
+    // 中途授权失效时，前面的运单可能已经写入。成功时由 API 自动通知刷新。
+    invalidateWorkspace()
+    message.error(e instanceof Error ? e.message : '更新内部路由失败')
+  } finally {
+    syncingRoutes.value = false
   }
 }
 
@@ -478,13 +529,18 @@ function applyRouteQuery() {
   filterStatus.value = typeof q.status === 'string' ? q.status : null
   filterShowHistory.value = q.history === 'true'
   attentionTab.value = q.hasException === 'true' || q.view === 'manual' ? 'manual' : 'transport'
-  filterChannelCode.value = typeof q.channelCode === 'string' ? q.channelCode : null
+  filterCountry.value = typeof q.countryCode === 'string' ? q.countryCode : null
+  filterCustomer.value = typeof q.customer === 'string' ? q.customer : null
+  const channels = [q.channelCode].flat().filter((v): v is string => typeof v === 'string' && !!v)
+  if (channels.length !== filterChannels.value.length || channels.some((v, i) => v !== filterChannels.value[i])) {
+    filterChannels.value = channels
+  }
 }
 
 async function loadSummary() {
   try {
     const summary = await getShipmentSlaSummary()
-    manualExceptionCount.value = summary.currentExceptions ?? 0
+    if (attentionTab.value !== 'manual') manualExceptionCount.value = summary.currentExceptions ?? 0
     severeOverdueCount.value = summary.severeOverdue ?? 0
     overdueCount.value = summary.overdue ?? 0
     warningSoonCount.value = summary.warningSoon ?? 0
@@ -495,18 +551,38 @@ async function loadSummary() {
 }
 
 let listRevision = 0
+function listFilters(): SlaListParams {
+  return {
+    scope: filterShowHistory.value ? 'all' : 'todo',
+    ...timelinessListParams(filterTimelinessStatus.value),
+    riskLevel: filterRiskLevel.value,
+    status: filterStatus.value || undefined,
+    hasException: filterShowHistory.value ? false : undefined,
+    channelCode: filterChannels.value.length ? filterChannels.value : undefined,
+    countryCode: filterCountry.value || undefined,
+    customer: filterCustomer.value || undefined,
+    search: search.value.trim() || undefined,
+  }
+}
+
+async function exportAlerts() {
+  exporting.value = true
+  try {
+    const label = attentionTabs.value.find(tab => tab.value === filterRiskLevel.value)?.label
+    const file = await exportShipmentSlaAlerts(listFilters())
+    downloadBlob(file, `异常跟踪_${label}.xlsx`)
+  } catch (e) {
+    message.error(e instanceof Error ? e.message : '导出失败')
+  } finally { exporting.value = false }
+}
+
 async function load() {
   const current = ++listRevision
+  if (attentionTab.value === 'manual') return
   loading.value = true
   try {
     const res = await listShipmentSlaAlerts({
-      scope: filterShowHistory.value ? 'all' : 'todo',
-      ...timelinessListParams(filterTimelinessStatus.value),
-      riskLevel: filterRiskLevel.value,
-      status: filterStatus.value || undefined,
-      hasException: filterShowHistory.value ? false : undefined,
-      channelCode: filterChannelCode.value || undefined,
-      search: search.value.trim() || undefined,
+      ...listFilters(),
       limit: pageSize.value,
       offset: (page.value - 1) * pageSize.value,
     })
@@ -602,6 +678,7 @@ function handleTrackingDrawerShipmentUpdated(row: Shipment) {
     }
   }
   if (attentionTab.value === 'transport') void load()
+  else invalidateWorkspace()
 }
 
 function renderTrackingCell(row: ShipmentSlaAlert) {
@@ -782,15 +859,8 @@ function renderActionsCell(row: ShipmentSlaAlert) {
   )
 }
 
-async function copyRowShipmentNo(row: ShipmentSlaAlert) {
-  const sn = row.shipmentNo?.trim()
-  if (!sn) return
-  try {
-    await navigator.clipboard.writeText(sn)
-    message.success('已复制运单号')
-  } catch {
-    message.error('复制失败')
-  }
+function copyRowShipmentNo(row: ShipmentSlaAlert) {
+  return copyShipmentNos([row.shipmentNo || ''])
 }
 
 function renderShipmentNoCell(row: ShipmentSlaAlert) {
@@ -1002,6 +1072,7 @@ const columns = computed<DataTableColumns<ShipmentSlaAlert>>(() => [
     cellProps: () => ({ class: 'sla-td-shipment-no' }),
     render: (row) => renderShipmentNoCell(row),
   },
+  { title: '国家', key: 'countryCode', width: 92, ellipsis: { tooltip: true }, render: row => countryLabel(row.countryCode) },
   { title: '客户', key: 'customer', width: 100, ellipsis: { tooltip: true } },
   {
     title: '渠道',
@@ -1116,7 +1187,9 @@ watch(
     attentionTab,
     filterTimelinessStatus,
     filterStatus,
-    filterChannelCode,
+    filterChannels,
+    filterCountry,
+    filterCustomer,
     filterShowHistory,
   ],
   () => {
@@ -1129,7 +1202,9 @@ watch(
       ...(filterTimelinessStatus.value ? { timelinessStatus: filterTimelinessStatus.value } : {}),
       ...(filterStatus.value ? { status: filterStatus.value } : {}),
       ...(filterShowHistory.value ? { history: 'true' } : {}),
-      ...(filterChannelCode.value ? { channelCode: filterChannelCode.value } : {}),
+      ...(filterChannels.value.length ? { channelCode: filterChannels.value } : {}),
+      ...(filterCountry.value ? { countryCode: filterCountry.value } : {}),
+      ...(filterCustomer.value ? { customer: filterCustomer.value } : {}),
     },
   })
   load()
@@ -1153,6 +1228,13 @@ onMounted(() => {
   applyRouteQuery()
   void load()
   void loadSummary()
+  void loadDictTypes('country_code').catch(() => { /* 字典不可用时保留国家码表或原值 */ })
+  void listCodeTableRows('country_codes', { activeOnly: true, limit: 500 })
+    .then(({ items }) => {
+      countryNames.value = new Map(items.filter(row => row.nameZh?.trim())
+        .map(row => [row.code.trim().toUpperCase(), row.nameZh.trim()]))
+    })
+    .catch(() => { /* 码表不可用时仍可用国家字典 */ })
   void getShipmentFilterOptions()
     .then((opts) => {
       filterOptions.value = opts
@@ -1198,63 +1280,93 @@ useWorkspaceRefresh(() => { void load(); void loadSummary() })
           立即扫描
         </NButton>
       </div>
+      <div v-else-if="manualPanel" class="ml-auto flex flex-wrap items-center gap-2">
+        <NButton size="small" :loading="manualPanel.loading" :disabled="manualPanel.saving || manualPanel.scanning"
+          @click="manualPanel.load()">刷新</NButton>
+        <NButton size="small" :loading="manualPanel.exporting"
+          :disabled="manualPanel.busy || manualPanel.saving || !manualPanel.count"
+          @click="manualPanel.exportManual()">导出 Excel</NButton>
+        <NButton type="primary" size="small" :loading="manualPanel.scanning"
+          :disabled="manualPanel.saving || manualPanel.loading || syncingRoutes"
+          title="扫描全部人工异常，生成到期跟进待办" @click="manualPanel.scanFollowups()">
+          <template #icon><ScanBarcode class="h-4 w-4" :stroke-width="ICON_STROKE" aria-hidden="true" /></template>
+          扫描跟进待办
+        </NButton>
+      </div>
     </header>
-    <ManualExceptionsPanel v-if="attentionTab === 'manual'" class="min-h-0 flex-1 overflow-auto" @open="openManualShipment" />
-    <template v-else>
     <div class="sla-exceptions-filters shrink-0">
       <div class="sla-exceptions-filters__row">
-        <NSelect
-          v-model:value="filterTimelinessStatus"
-          :options="timelinessStatusOptions"
-          :render-label="renderTimelinessStatusSelectLabel"
-          clearable
-          placeholder="关注原因"
-          class="sla-exceptions-filter-select sla-exceptions-filter-select--wide"
-          size="small"
-        />
-        <NSelect
-          v-model:value="filterStatus"
-          :options="statusOptions"
-          clearable
-          placeholder="跟进状态"
-          class="sla-exceptions-filter-select"
-          size="small"
-        />
-
-        <NSelect
-          v-model:value="filterChannelCode"
-          :options="channelCodeOptions"
-          clearable
-          filterable
-          placeholder="渠道"
-          class="sla-exceptions-filter-select sla-exceptions-filter-select--wide"
-          size="small"
-        />
-        <NInput
-          v-model:value="search"
-          clearable
-          placeholder="运单号 / 客户"
-          class="sla-exceptions-filter-search"
-          size="small"
-        />
-        <NCheckbox v-model:checked="filterShowHistory" size="small" class="shrink-0 whitespace-nowrap">
-          含已签收/历史
-        </NCheckbox>
-        <div class="ml-auto flex items-center gap-1 whitespace-nowrap text-sm text-[var(--color-muted)]">
-          <span>当前列表 {{ total }} 条</span>
-          <NPopover trigger="click" placement="bottom-end">
-            <template #trigger>
-              <NButton quaternary circle size="small" aria-label="查看关注分类说明">
-                <template #icon>
-                  <CircleHelp class="h-4 w-4" :stroke-width="ICON_STROKE" aria-hidden="true" />
-                </template>
-              </NButton>
-            </template>
-            <p class="max-w-64 whitespace-normal text-sm">{{ riskDescription }}已跟进只记录处理进度，仍保留在对应风险分类中。</p>
-          </NPopover>
+        <template v-if="attentionTab === 'transport'">
+          <NSelect
+            v-model:value="filterTimelinessStatus"
+            :options="timelinessStatusOptions"
+            :render-label="renderTimelinessStatusSelectLabel"
+            clearable
+            placeholder="关注原因"
+            class="sla-exceptions-filter-select sla-exceptions-filter-select--wide"
+            size="small"
+          />
+          <NSelect
+            v-model:value="filterStatus"
+            :options="statusOptions"
+            clearable
+            placeholder="跟进状态"
+            class="sla-exceptions-filter-select"
+            size="small"
+          />
+        </template>
+        <div v-if="attentionTab === 'manual' && manualPanel" class="manual-scopes" role="group" aria-label="跟进范围">
+          <button v-for="item in manualPanel.scopes" :key="item.key" type="button"
+            :aria-pressed="manualPanel.scope === item.key" @click="manualPanel.scope = item.key">
+            {{ item.label }} <span>{{ item.count }}</span>
+          </button>
         </div>
+        <NSelect v-model:value="filterCountry" :options="countryOptions" clearable filterable
+          :filter="(term, option) => [option.label, option.value].some(v => String(v).toLowerCase().includes(term.trim().toLowerCase()))"
+          placeholder="国家" class="sla-exceptions-filter-select" size="small" />
+        <NSelect v-model:value="filterCustomer" :options="customerOptions" clearable filterable
+          placeholder="客户" class="sla-exceptions-filter-select sla-exceptions-filter-select--wide" size="small" />
+        <NSelect v-model:value="filterChannels" :options="channelCodeOptions" multiple clearable filterable
+          max-tag-count="responsive" placeholder="渠道（多选）" style="width: 14rem" size="small" />
+        <template v-if="attentionTab === 'manual' && manualPanel">
+          <NInput v-model:value="manualPanel.search" placeholder="运单号 / 客户 / 异常" size="small" clearable
+            class="manual-search" />
+          <span class="ml-auto whitespace-nowrap text-sm text-[var(--color-muted)]">共 {{ manualPanel.count }} 票</span>
+        </template>
+        <template v-if="attentionTab === 'transport'">
+          <NInput
+            v-model:value="search"
+            clearable
+            placeholder="运单号 / 客户"
+            class="sla-exceptions-filter-search"
+            size="small"
+          />
+          <NCheckbox v-model:checked="filterShowHistory" size="small" class="shrink-0 whitespace-nowrap">
+            含已签收/历史
+          </NCheckbox>
+          <div class="ml-auto flex items-center gap-1 whitespace-nowrap text-sm text-[var(--color-muted)]">
+            <NButton size="small" :loading="exporting" :disabled="loading || !total" @click="exportAlerts">导出 Excel</NButton>
+            <span>当前列表 {{ total }} 条</span>
+            <NPopover trigger="click" placement="bottom-end">
+              <template #trigger>
+                <NButton quaternary circle size="small" aria-label="查看关注分类说明">
+                  <template #icon>
+                    <CircleHelp class="h-4 w-4" :stroke-width="ICON_STROKE" aria-hidden="true" />
+                  </template>
+                </NButton>
+              </template>
+              <p class="max-w-64 whitespace-normal text-sm">{{ riskDescription }}已跟进只记录处理进度，仍保留在对应风险分类中。</p>
+            </NPopover>
+          </div>
+        </template>
       </div>
     </div>
+    <ManualExceptionsPanel ref="manualPanel" v-if="attentionTab === 'manual'" class="min-h-0 flex-1 overflow-auto"
+      :country-label="countryLabel"
+      :syncing-routes="syncingRoutes" @sync-routes="updateSelectedRoutes"
+      @loaded="manualExceptionCount = $event"
+      :country="filterCountry" :customer="filterCustomer" :channels="filterChannels" @open="openManualShipment" @copy="copyShipmentNos" />
+    <template v-else>
 
     <div class="min-h-0 flex-1 overflow-hidden rounded-lg border border-[var(--color-border)]">
       <NDataTable
@@ -1284,12 +1396,17 @@ useWorkspaceRefresh(() => { void load(); void loadSummary() })
         <NButton size="small" quaternary @click="clearSelection">取消选择</NButton>
       </div>
       <NSpace size="small">
-        <NButton size="small" title="复制选中运单号（换行）" @click="copySelectedShipmentNos">
-          复制运单号
+        <NButton size="small" title="复制选中运单号（换行）" @click="copyShipmentNos(selectedShipmentNos)">
+          复制单号
+        </NButton>
+        <NButton size="small" :loading="syncingRoutes" :disabled="loading || syncingTracking || batchSubmitting"
+          title="仅更新选中运单的内部路由和明细状态，最多 200 票" @click="updateSelectedRoutes(selectedShipmentNos)">
+          更新内部路由
         </NButton>
         <NButton
           size="small"
           :loading="syncingTracking"
+          :disabled="syncingRoutes"
           title="含已签收，只更新运单大状态，保留原有路由和明细状态"
           @click="handleSyncSelectedInternal"
         >
@@ -1299,7 +1416,7 @@ useWorkspaceRefresh(() => { void load(); void loadSummary() })
           size="small"
           type="warning"
           :loading="batchSubmitting"
-          :disabled="actionableSelectedRows.length === 0"
+          :disabled="syncingRoutes || actionableSelectedRows.length === 0"
           @click="handleBatchFollowUp"
         >
           已跟进
@@ -1307,7 +1424,7 @@ useWorkspaceRefresh(() => { void load(); void loadSummary() })
         <NButton
           size="small"
           :loading="batchSubmitting"
-          :disabled="actionableSelectedRows.length === 0"
+          :disabled="syncingRoutes || actionableSelectedRows.length === 0"
           @click="handleBatchResolve"
         >
           已解决
@@ -1315,7 +1432,7 @@ useWorkspaceRefresh(() => { void load(); void loadSummary() })
         <NButton
           size="small"
           :loading="batchSubmitting"
-          :disabled="actionableSelectedRows.length === 0"
+          :disabled="syncingRoutes || actionableSelectedRows.length === 0"
           @click="handleBatchIgnore"
         >
           忽略
@@ -1337,6 +1454,7 @@ useWorkspaceRefresh(() => { void load(); void loadSummary() })
     </div>
     </template>
     <ShipmentTrackingDrawer
+      @signed="load"
       v-model:show="trackingDrawerShow"
       :shipment="trackingDrawerShipment"
       :initial-tab="trackingDrawerTab"
@@ -1699,6 +1817,46 @@ useWorkspaceRefresh(() => { void load(); void loadSummary() })
 
 .sla-exceptions-filters__row > * {
   flex: 0 0 auto;
+}
+
+.sla-exceptions-filters__row > .manual-scopes {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: wrap;
+  max-width: 100%;
+  padding-right: 8px;
+  border-right: 1px solid var(--color-border);
+}
+
+.manual-scopes button {
+  cursor: pointer;
+  border-radius: 6px;
+  padding: 5px 9px;
+  color: var(--color-muted);
+  font-size: 13px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.manual-scopes button:hover {
+  background: var(--color-border-subtle);
+}
+
+.manual-scopes button[aria-pressed="true"] {
+  color: var(--tag-violet-fg);
+  background: var(--tag-violet-bg);
+  font-weight: 600;
+}
+
+.manual-scopes span {
+  font-variant-numeric: tabular-nums;
+}
+
+.sla-exceptions-filters__row > .manual-search {
+  flex: 1 1 12rem;
+  max-width: 21rem;
+  min-width: 10rem;
 }
 
 .sla-exceptions-filter-select {

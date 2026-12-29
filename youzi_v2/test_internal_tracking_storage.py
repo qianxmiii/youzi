@@ -12,7 +12,7 @@ from youzi_v2.services.tracking_time_writeback import _load_internal_tracks
 from youzi_v2.services.shipment_dps_route_status_sync import sync_route_status_by_waybill_ids
 from youzi_v2.services.shipment_dps_mapper import dps_row_to_shipment
 from youzi_v2.services.shipment_dps_sync_fields import load_dps_sync_fields_config
-from youzi_v2.schemas.shipments import ShipmentUpdateIn
+from youzi_v2.schemas.shipments import ShipmentDpsRouteStatusSyncResult, ShipmentUpdateIn
 
 
 NODE = {"id": "node", "nodeTime": "2026-12-01 12:00:00", "nodeDesc": "route", "status": "306"}
@@ -45,6 +45,40 @@ def test_route_status_per_node(db):
         "code": ("998", None),
         None: (None, None),
     }
+
+
+def test_selected_route_issues_cover_all_unprocessed_shipments(db, tmp_path):
+    repo = ShipmentsRepository(db)
+    no_ids = ["TEST"] + [f"NOID-{i}" for i in range(51)]
+    for no in no_ids[1:]:
+        repo.insert_row({"shipment_no": no, "status_code": "2"})
+    for no in ("EMPTY", "ERROR", "OK"):
+        repo.insert_row({"shipment_no": no, "status_code": "2", "waybill_id": no})
+    missing = [f"MISSING-{i}" for i in range(21)]
+    selection = missing + no_ids + ["EMPTY", "ERROR", "OK", "ERROR"]
+    with patch("youzi_v2.services.shipment_dps_route_status_sync.query_waybill_route_info",
+               side_effect=[[], ValueError("PRIVATE_RESPONSE"), [NODE]]) as query:
+        result = sync_route_status_by_waybill_ids(repo, tmp_path / "test.json", selection)
+    assert query.call_count == 3
+    response = ShipmentDpsRouteStatusSyncResult(**result).model_dump(by_alias=True)
+    issues = response["routeIssues"]
+    assert [r["shipmentNo"] for r in issues] == missing + no_ids + ["EMPTY", "ERROR"]
+    assert len(set(r["message"] for r in issues)) == 4
+    assert response["notLocal"] == 21 and response["failed"] == 22
+    assert response["empty"] == 1 and response["missingWaybillId"] == 52
+    assert len(response["errors"]) == 20 and len(response["missingWaybillIdNos"]) == 50
+    assert "PRIVATE_RESPONSE" not in str(response)
+
+
+def test_route_issues_keep_selected_errors_private_and_full_sync_small(db, tmp_path):
+    repo = ShipmentsRepository(db)
+    repo.update_row(repo.get_by_shipment_no("TEST")["id"], {"waybill_id": "TEST"})
+    with patch("youzi_v2.services.shipment_dps_route_status_sync.query_waybill_route_info",
+               side_effect=[ValueError("PRIVATE_RESPONSE"), []]):
+        selected = sync_route_status_by_waybill_ids(repo, tmp_path / "test.json", ["TEST"])
+        full = sync_route_status_by_waybill_ids(repo, tmp_path / "test.json")
+    assert selected["failed"] == 1 and "PRIVATE_RESPONSE" not in str(selected)
+    assert full["empty"] == 1 and not full["routeIssues"]
 
 
 def test_expected_delivery_ignores_dps_dates(db, tmp_path):

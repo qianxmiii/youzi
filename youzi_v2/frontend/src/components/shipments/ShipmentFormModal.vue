@@ -23,6 +23,7 @@ import { computed, ref, watch } from 'vue'
 import { createReusableTemplate } from '@vueuse/core'
 import { Bell, BellRing, ChevronLeft, ChevronRight, Copy, FileText, Maximize2, Minimize2, Pencil } from 'lucide-vue-next'
 import ShipmentDetailTabs from './ShipmentDetailTabs.vue'
+import BatchCreateShipments from './BatchCreateShipments.vue'
 import { listCodeTableRows } from '@/api/codeTables'
 import { useDictLabels } from '@/composables/useDictLabels'
 import type { CodeTableRow } from '@/types/codeTable'
@@ -63,6 +64,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
+  'batch-create': [nos: string[], existing: Set<string>]
   close: []
   navigate: [step: -1 | 1]
   'copy-number': [row: Shipment]
@@ -77,6 +79,7 @@ const emit = defineEmits<{
 }>()
 
 const message = useMessage()
+const createTab = ref<'single' | 'batch'>('single')
 const form = ref<ShipmentPayload>(emptyShipmentForm())
 const submitting = ref(false)
 const carrierCodeRows = ref<CodeTableRow[]>([])
@@ -142,6 +145,7 @@ const detailTab = ref('基本信息')
 const routeTab = ref<'internal' | 'carrier'>('internal')
 const busy = computed(() => props.switching || props.subscribing || props.syncing)
 watch(() => props.show, visible => {
+  createTab.value = 'single'
   editing.value = false
   if (visible) {
     expanded.value = false
@@ -689,6 +693,7 @@ function handleSubmit() {
       <div v-if="!editing && initial" :key="initial.id" :class="navigationMotion">
       <ShipmentDetailTabs
         :key="detailRevision" :shipment="initial" :busy="busy"
+        :carrier-options="carrierSelectOptions" :loading-carriers="loadingCarriers"
         v-model:tab="detailTab" v-model:route-tab="routeTab"
         @append-remark="emit('append-remark', $event)"
         :exception-labels="exceptionLabels" :route-labels="routeLabels"
@@ -727,8 +732,13 @@ function handleSubmit() {
     :mask-closable="false"
     @update:show="(v: boolean) => !v && emit('close')"
   >
-    <ShipmentFields />
-    <template #footer><ShipmentActions /></template>
+    <NTabs v-model:value="createTab" type="line" class="mb-4">
+      <NTab name="single">单票新增</NTab>
+      <NTab name="batch">批量新增</NTab>
+    </NTabs>
+    <ShipmentFields v-if="createTab === 'single'" />
+    <BatchCreateShipments v-else @close="emit('close')" @submit="(nos, existing) => emit('batch-create', nos, existing)" />
+    <template v-if="createTab === 'single'" #footer><ShipmentActions /></template>
   </NModal>
 </template>
 

@@ -7,6 +7,7 @@ import { api } from '@/api/client'
 import CarrierVisibilityToggle from '@/components/common/CarrierVisibilityToggle.vue'
 import { carrierVisible } from '@/composables/useCarrierPrivacy'
 import { collectCtnsMismatchNos } from '@/utils/productCtnsCheck'
+import { batchKinds } from '@/composables/batchCreateShipments'
 import { LoaderCircle, ListTodo, RefreshCw, Trash2, EyeOff, History, ChevronRight, Clock3, CircleCheck, CircleAlert, Info, Inbox } from 'lucide-vue-next'
 import { useRunningTasks, loadTaskHistory, persistTask, deleteTaskHistory, type RunningTask } from '@/composables/useRunningTasks'
 const { tasks, hiddenTaskIds, clearFinished, historyError, historyLoading, historyMore } = useRunningTasks()
@@ -56,6 +57,9 @@ async function open(task: RunningTask) {
   } catch { if (selected.value?.id === task.id) auditText.value = '操作明细加载失败，请重新打开重试' }
 }
 const filter = ref('all')
+const batchCopies = computed(() => batchKinds.map(({ kind, label }) => ({
+  label, nos: (selected.value?.rows ?? []).filter(row => row.kind === kind).map(row => row.shipmentNo),
+})))
 const visibleRows = computed(() => (selected.value?.rows || []).filter(row => filter.value === 'all' || (filter.value === 'mismatch' ? row.kind === 'mismatch' : row.kind !== 'mismatch')))
 const mismatchNos = computed(() => collectCtnsMismatchNos(selected.value?.rows ?? []))
 const issueNos = computed(() => [...new Set((selected.value?.rows || []).filter(row => row.kind !== 'mismatch').map(row => row.shipmentNo).filter(no => no && no !== '—'))])
@@ -66,7 +70,7 @@ const columns = computed<DataTableColumns<NonNullable<RunningTask['rows']>[numbe
     {title:'产品箱数', key:'productCtns', width:90, render:(row: NonNullable<RunningTask['rows']>[number]) => row.productCtns ?? '—'},
     {title:'差额', key:'diff', width:70, render:(row: NonNullable<RunningTask['rows']>[number]) => row.diff == null ? '—' : row.diff > 0 ? `+${row.diff}` : row.diff},
   ] : []),
-  { title:'原因', key:'message', minWidth:180, ellipsis:{tooltip:true}, render:row => row.message || (row.kind === 'mismatch' ? '件数不一致' : '查询异常') },
+  { title:selected.value?.resultKind === 'batch-create' ? '处理结果' : '原因', key:'message', minWidth:180, ellipsis:{tooltip:true}, render:row => row.message || (row.kind === 'mismatch' ? '件数不一致' : '查询异常') },
 ])
 async function copyNos(nos: string[]) { try { await navigator.clipboard.writeText(nos.join('\n')); message.success(`已复制 ${nos.length} 个单号`) } catch { message.error('复制失败') } }
 async function copy() { try { await navigator.clipboard.writeText([selected.value?.details || selected.value?.message || '', auditText.value].filter(Boolean).join('\n\n')); message.success('已复制结果') } catch { message.error('复制失败') } }
@@ -141,6 +145,11 @@ async function copy() { try { await navigator.clipboard.writeText([selected.valu
         <div class="flex flex-wrap gap-2">
           <NButton v-if="selected?.resultKind === 'ctns'" size="small" :disabled="!mismatchNos.length" @click="copyNos(mismatchNos)">复制不一致单号（含未录产品）</NButton>
           <NButton v-if="selected?.resultKind === 'ctns'" size="small" :disabled="!issueNos.length" @click="copyNos(issueNos)">复制查询异常单号</NButton>
+          <NButton v-if="selected?.resultKind === 'route' && issueNos.length" size="small" @click="copyNos(issueNos)">复制需核对单号（{{ issueNos.length }}）</NButton>
+          <template v-if="selected?.resultKind === 'batch-create' && selected.rows">
+            <NButton v-for="group in batchCopies" :key="group.label" size="small" :disabled="!group.nos.length"
+              @click="copyNos(group.nos)">复制{{ group.label }}单号（{{ group.nos.length }}）</NButton>
+          </template>
           <NButton size="small" @click="copy">复制完整结果</NButton>
         </div>
       </div>

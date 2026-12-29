@@ -1,11 +1,16 @@
+import json
+import re
+
 from fastapi import APIRouter, Header
 from pydantic import BaseModel, Field
 
 from ..context import *
+from ..db.app_settings_table import get_setting, set_setting
 from .shipment_list_query import ShipmentListFilters
 from ..schemas.delivery_window import DeliveryWindowIn
 from ..schemas.shipments import ShipmentExportTemplateIn, ShipmentRouteAddIn, ShipmentRoutePresetsIn, ShipmentSignIn
 from ..services import shipment_export_templates
+from ..services.shipment_dps_sync import create_missing_shipments
 from ..services.shipment_excel import read_shipment_export_preview, shipment_export_fields, shipment_export_formats
 from ..services.delivery_window import calculate_delivery_window
 from ..db.delivery_windows_table import load_window, save_window
@@ -16,11 +21,84 @@ from typing import Literal
 router = APIRouter()
 
 
+def _batch_create_nos(body: ShipmentDpsSyncByOrderRequest, limit: int) -> list[str]:
+    nos = list(dict.fromkeys(no.strip().upper() for no in body.shipment_nos))
+    if not 1 <= len(nos) <= limit or any(not re.fullmatch(r"[A-Z0-9][A-Z0-9_-]{0,63}", no) for no in nos):
+        raise HTTPException(400, f"请检查运单号格式，每批最多 {limit} 票")
+    return nos
+
+
+@router.post("/api/v1/shipments/batch-create-preview")
+def batch_create_preview(body: ShipmentDpsSyncByOrderRequest):
+    return sorted(shipments_repo.existing_shipment_nos(_batch_create_nos(body, 200)))
+
+
+@router.post("/api/v1/shipments/batch-create")
+def batch_create_shipments(body: ShipmentDpsSyncByOrderRequest):
+    nos = _batch_create_nos(body, 50)
+    try:
+        return create_missing_shipments(shipments_repo, LOGISTICS_CONFIG_PATH, nos)
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(400, "DPS 查询失败，请检查配置与登录状态后重试") from exc
+
+
+class MarkRenameRule(BaseModel):
+    name: str = Field(min_length=1, max_length=48)
+    fields: list[str]
+    separator: Literal["-", "_", " "]
+    folder: str
+    countryLang: Literal["en", "zh"]
+
+
+class MarkRenameRules(BaseModel):
+    revision: int
+    rules: list[MarkRenameRule]
+
+
+_MARK_RULES_KEY = "shipments.mark_rename.rules"
+
+
+def _read_mark_rules(conn):
+    raw = get_setting(conn, _MARK_RULES_KEY)
+    return json.loads(raw) if raw else {"revision": 0, "rules": []}
+
+
+@router.get("/api/v1/shipments/mark-rename-rules")
+def mark_rename_rules():
+    db = shipments_repo._database
+    with db.lock:
+        return _read_mark_rules(db.conn)
+
+
+@router.put("/api/v1/shipments/mark-rename-rules")
+def save_mark_rename_rules(body: MarkRenameRules):
+    from ..services.mark_rename import normalize_mark_rename_fields, normalize_mark_rename_folder
+    names = set()
+    for rule in body.rules:
+        rule.name = rule.name.strip()
+        if not rule.name or rule.name in names:
+            raise HTTPException(400, "规则名称不能为空或重复")
+        names.add(rule.name)
+        try:
+            rule.fields = normalize_mark_rename_fields(rule.fields)
+            rule.folder = normalize_mark_rename_folder(rule.folder) or ""
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+
+    db = shipments_repo._database
+    with db.lock, db.conn:
+        if body.revision != _read_mark_rules(db.conn)["revision"]:
+            raise HTTPException(409, "规则已变化，请重新打开后再保存")
+        body.revision += 1
+        set_setting(db.conn, _MARK_RULES_KEY, body.model_dump_json())
+    return body
+
+
 @router.post('/api/v1/shipments/sign')
 def shipment_sign(body: ShipmentSignIn):
     from ..services.shipment_sign import sign_orders
     try:
-        return sign_orders(shipments_repo, LOGISTICS_CONFIG_PATH, body.ids)
+        return sign_orders(shipments_repo, LOGISTICS_CONFIG_PATH, body.ids, signed_route=body.signedRoute)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
@@ -638,8 +716,47 @@ def get_shipment(item_id: str):
     row = shipments_repo.get_by_id(item_id)
     if row is None:
         raise HTTPException(status_code=404, detail="运单不存在")
+    from ..services.carrier_pod import pod_vendors
+
     _apply_vip_flags([row])
+    row["podSupported"] = bool(pod_vendors(shipments_repo._database, LOGISTICS_CONFIG_PATH, row))
     return row
+
+
+def _shipment_pod(item_id: str, *, check_only: bool):
+    from ..services.carrier_pod import fetch_pod, pod_route_eligible, pod_vendors
+
+    row = shipments_repo.get_by_id(item_id)
+    if not row:
+        raise HTTPException(404, "运单不存在")
+    if not pod_route_eligible(row.get("routeStatus")):
+        raise HTTPException(400, "仅卡派已约仓或轨迹签收时可查询 POD")
+    vendors = pod_vendors(shipments_repo._database, LOGISTICS_CONFIG_PATH, row)
+    try:
+        data = fetch_pod(row["shipmentNo"], vendors, check_only=check_only)
+    except HTTPException as exc:
+        status = "unsupported" if not vendors else "missing" if exc.status_code == 404 else "failed"
+        shipments_repo.record_pod_status(row["shipmentNo"], row.get("carrierCode"), status)
+        if check_only and exc.status_code == 404:
+            return {"podStatus": status}
+        raise
+    shipments_repo.record_pod_status(row["shipmentNo"], row.get("carrierCode"), "available")
+    return {"podStatus": "available"} if check_only else data
+
+
+@router.post("/api/v1/shipments/{item_id}/pod/check")
+def check_shipment_pod(item_id: str):
+    return _shipment_pod(item_id, check_only=True)
+
+
+@router.get("/api/v1/shipments/{item_id}/pod")
+def download_shipment_pod(item_id: str):
+    from fastapi import Response
+
+    data = _shipment_pod(item_id, check_only=False)
+    return Response(data, media_type="application/pdf", headers={
+        "Content-Disposition": "attachment", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+    })
 
 
 @router.get("/api/v1/shipments/{item_id}/order-products")

@@ -40,9 +40,15 @@ export interface ShipmentChannelFilterOption {
   nameZh: string
 }
 
-export function signDpsOrders(ids: string[]) {
-  return api<{ count: number; routesRefreshed: number }>('/api/v1/shipments/sign', {
-    method: 'POST', body: { ids }, retry: 0, timeout: 600_000,
+export interface SignedRoute {
+  waybillId: string
+  nodeTime: string
+  nodeDesc: string
+}
+
+export function signDpsOrders(ids: string[], signedRoute?: SignedRoute) {
+  return api<{ count: number; routesRefreshed: number; autoRouteCleanup?: 'deleted' | 'unverified' }>('/api/v1/shipments/sign', {
+    method: 'POST', body: { ids, signedRoute }, retry: 0, timeout: 600_000,
   })
 }
 
@@ -141,6 +147,7 @@ export function buildShipmentListQuery(params: ListShipmentsParams): Record<stri
     q.minStaleDays = String(params.minStaleDays)
   }
   if (params.noTracking) q.noTracking = 'true'
+  if (params.podStatus) q.podStatus = params.podStatus
   if (params.noZipcode) q.noZipcode = 'true'
   if (params.missingAmazonRefs) q.missingAmazonRefs = 'true'
   if (params.missingExpressNumber) q.missingExpressNumber = 'true'
@@ -235,6 +242,7 @@ export interface ListShipmentsParams {
   pendingTrackingTimeReview?: boolean
   minStaleDays?: number
   noTracking?: boolean
+  podStatus?: string
   noZipcode?: boolean
   missingAmazonRefs?: boolean
   missingExpressNumber?: boolean
@@ -283,6 +291,22 @@ export interface ShipmentOperation {
 
 export function getShipmentOperations(id: string) {
   return api<{items: ShipmentOperation[]}>(`/api/v1/shipments/${encodeURIComponent(id)}/operations`)
+}
+
+export function checkShipmentPod(id: string) {
+  return api<{ podStatus: NonNullable<Shipment['podStatus']> }>(`/api/v1/shipments/${encodeURIComponent(id)}/pod/check`, {
+    method: 'POST', retry: 0, timeout: 90000,
+  })
+}
+
+export async function downloadShipmentPod(id: string): Promise<Blob> {
+  try {
+    return await api<Blob, 'blob'>(`/api/v1/shipments/${encodeURIComponent(id)}/pod`, {
+      responseType: 'blob', retry: 0, timeout: 90000,
+    })
+  } catch (e) {
+    return readBlobApiError(e, 'POD 下载失败，请稍后重试')
+  }
 }
 
 export function getShipmentTrackingMilestones(shipmentId: string) {
@@ -654,6 +678,7 @@ export interface ShipmentDpsRouteStatusSyncResult {
   notLocal?: number
   missingWaybillId: number
   missingWaybillIdNos?: string[]
+  routeIssues?: { shipmentNo: string; message: string }[]
   customsExceptionOpened?: number
   customsExceptionClosed?: number
   errors?: string[]
@@ -988,5 +1013,7 @@ export function syncTodayTransitShipmentsFromDps() { return trackTask('在途运
 
 export function syncShipmentsFromDps(shipmentNos: string[]) { return trackTask('运单 · 更新选中运单', (taskId) => syncShipmentsFromDpsRequest(shipmentNos, taskId)) }
 
-export function syncShipmentsRouteStatusFromDps(shipmentNos?: string[]) { return trackTask('运单 · 更新明细状态', (taskId) => syncShipmentsRouteStatusFromDpsRequest(shipmentNos, taskId)) }
+export function syncShipmentsRouteStatusFromDps(shipmentNos?: string[], taskTitle = '运单 · 更新明细状态') {
+  return trackTask(taskTitle, (taskId) => syncShipmentsRouteStatusFromDpsRequest(shipmentNos, taskId))
+}
 import type { BillShipmentMilestones } from '@/constants/billMilestones'

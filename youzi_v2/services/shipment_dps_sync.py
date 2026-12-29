@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from math import isfinite
+import sqlite3
 import threading
 from ..db.datetime_util import now_str
 from .sync_coordination import runtime
@@ -114,6 +115,7 @@ def _upsert_dps_rows(
     *,
     log: LogFn | None = None,
     config_path: Path | None = None,
+    create_results: dict[str, tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     database = shipments_repo._database
     code_tables = CodeTablesRepository(database)
@@ -134,15 +136,19 @@ def _upsert_dps_rows(
         if not isinstance(row, dict):
             failed += 1
             continue
-        payload = dps_row_to_shipment(row)
-        if not payload:
-            failed += 1
-            continue
-        payload = _resolve_channel_code(payload, dps_row=row, code_tables=code_tables)
-        shipment_no = str(payload.get("shipment_no") or "").strip()
+        shipment_no = shipment_odd(row)
         try:
+            payload = dps_row_to_shipment(row)
+            if not payload:
+                failed += 1
+                continue
+            payload = _resolve_channel_code(payload, dps_row=row, code_tables=code_tables)
+            shipment_no = str(payload.get("shipment_no") or "").strip()
             existing = shipments_repo.get_by_shipment_no(shipment_no)
             is_new = existing is None
+            if create_results is not None and not is_new:
+                create_results[shipment_no] = ("existing", "已存在，跳过")
+                continue
             filtered = filter_dps_payload(payload, is_new=is_new, config=field_cfg)
             filtered = _maybe_backfill_payment_status(
                 filtered,
@@ -155,7 +161,21 @@ def _upsert_dps_rows(
                 filtered['commerce_mark_ids']=json.dumps([m['id'] for m in marks])
                 filtered['commerce_marks']=json.dumps(marks,ensure_ascii=False)
             before_id = None if is_new else existing["id"]
-            result_row, was_created = shipments_repo.upsert_by_shipment_no(filtered)
+            if create_results is None:
+                result_row, was_created = shipments_repo.upsert_by_shipment_no(filtered)
+            else:
+                # 单票新增可能在 DPS 查询期间完成，唯一键冲突时绝不转为更新。
+                if not filtered.get("status_code"):
+                    filtered["status_code"] = "0"
+                try:
+                    result_row = shipments_repo.insert_row(filtered)
+                except sqlite3.IntegrityError:
+                    if not shipments_repo.get_by_shipment_no(shipment_no):
+                        raise
+                    create_results[shipment_no] = ("existing", "已存在，跳过")
+                    continue
+                was_created = True
+                create_results[shipment_no] = ("created", "已新增并同步")
             ctx = runtime.get()
             if (ctx and ctx.step["key"] in ("pickup", "warehoused", "transit")
                     and payload.get("payment_status") == "UNPAID"
@@ -198,7 +218,12 @@ def _upsert_dps_rows(
                 )
         except Exception as exc:
             failed += 1
-            sn = payload.get("shipment_no") or "?"
+            sn = shipment_no or "?"
+            if create_results is not None:
+                if create_results.get(sn, ("", ""))[0] == "created":
+                    create_results[sn] = ("failed", "已新增，关联信息同步失败，请更新选中运单")
+                else:
+                    create_results[sn] = ("failed", "运单数据解析或写入失败")
             if len(errors) < 20:
                 errors.append(f"{sn}: {exc}")
             if log:
@@ -213,6 +238,30 @@ def _upsert_dps_rows(
         "customsExceptionClosed": customs_closed,
         "errors": errors,
     }
+
+
+@serialized_sync
+def create_missing_shipments(repo: ShipmentsRepository, config_path: Path, nos: list[str]):
+    existing = repo.existing_shipment_nos(nos)
+    pending = [no for no in nos if no not in existing]
+    results = {no: ("existing", "已存在，跳过") for no in existing}
+    if pending:
+        parsed, error = query_shipments_by_order(pending, config_path)
+        if error or parsed is None:
+            raise ValueError("DPS 查询失败，请检查配置与登录状态后重试")
+        # 查询可能命中关联单号或客户单号，只接受本批请求的运单号。
+        requested = set(pending)
+        rows = {}
+        for row in parsed.get("rows") or []:
+            if isinstance(row, dict):
+                no = shipment_odd(row).upper()
+                if no in requested:
+                    rows.setdefault(no, {**row, "odd": no})
+                    results[no] = ("failed", "DPS 运单数据不完整")
+        if rows:
+            _upsert_dps_rows(repo, list(rows.values()), config_path=config_path, create_results=results)
+    return [{"shipmentNo": no, "kind": kind, "message": message}
+            for no in nos for kind, message in [results.get(no, ("failed", "DPS 未找到该运单"))]]
 
 
 def _chunk_shipment_nos(shipment_nos: list[str], size: int) -> list[list[str]]:

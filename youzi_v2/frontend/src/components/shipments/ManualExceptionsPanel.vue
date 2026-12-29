@@ -1,10 +1,24 @@
 <script setup lang="ts">
 import { computed, h, onMounted, ref, watch } from 'vue'
-import { NAlert, NButton, NDataTable, NDatePicker, NFormItem, NInput, NModal, NSelect, NTabPane, NTabs, NTag, useMessage, type DataTableColumns } from 'naive-ui'
+import { Copy } from 'lucide-vue-next'
+import { NAlert, NButton, NDataTable, NDatePicker, NFormItem, NInput, NModal, NSelect, NTag, useMessage, type DataTableColumns } from 'naive-ui'
 import { api } from '@/api/client'
+import { runExceptionFollowup } from '@/api/scheduledTasks'
+import { useWorkspaceRefresh } from '@/composables/useWorkspaceRefresh'
+import { downloadBlob } from '@/utils/downloadBlob'
+
+const props = defineProps<{
+  country: string | null
+  countryLabel: (code: string | null) => string
+  syncingRoutes: boolean
+  customer: string | null
+  channels: string[]
+}>()
+const exporting = ref(false)
 
 type FollowupStatus = 'processing' | 'needs_action' | 'waiting_customer'
 interface Row {
+  country_code: string | null; channel_code: string | null; channel_name_zh: string | null
   id: string; shipment_no: string; customer: string; exception_name_zh: string
   exception_opened_time: string; daysOpen: number; nextFollowup: string | null; followupDue: boolean
   transportDays: number | null; trackingDays: number | null
@@ -15,10 +29,17 @@ const statusLabels: Record<FollowupStatus, string> = {
   processing: '处理中', needs_action: '待我处理', waiting_customer: '待客户回复',
 }
 const statusOptions = Object.entries(statusLabels).map(([value, label]) => ({ value, label }))
-const emit = defineEmits<{ open: [shipmentId: string] }>()
+const emit = defineEmits<{
+  open: [shipmentId: string]
+  copy: [numbers: string[]]
+  loaded: [count: number]
+  'sync-routes': [numbers: string[]]
+}>()
 const message = useMessage()
 const items = ref<Row[]>([])
-const busy = ref(false)
+const loading = ref(false)
+const scanning = ref(false)
+const busy = computed(() => loading.value || scanning.value)
 const search = ref('')
 const checked = ref<string[]>([])
 const failed = ref<string[]>([])
@@ -29,9 +50,14 @@ const form = ref<{ status: FollowupStatus; waitingFor: string; nextFollowup: str
   status: 'waiting_customer', waitingFor: '', nextFollowup: null,
 })
 const saving = ref(false)
-const dueCount = computed(() => items.value.filter(row => row.followupDue).length)
-const waitingCount = computed(() => items.value.filter(row => row.followupStatus === 'waiting_customer').length)
-const filtered = computed(() => items.value.filter(row => {
+const matching = computed(() => items.value.filter(row =>
+  (!props.country || row.country_code?.trim().toUpperCase() === props.country.toUpperCase()) &&
+  (!props.customer || row.customer?.trim().toLowerCase() === props.customer.toLowerCase()) &&
+  (!props.channels.length || props.channels.includes(row.channel_code || '')),
+))
+const dueCount = computed(() => matching.value.filter(row => row.followupDue).length)
+const waitingCount = computed(() => matching.value.filter(row => row.followupStatus === 'waiting_customer').length)
+const filtered = computed(() => matching.value.filter(row => {
   if (scope.value === 'due' && !row.followupDue) return false
   if (scope.value === 'waiting' && row.followupStatus !== 'waiting_customer') return false
   return `${row.shipment_no} ${row.customer || ''} ${row.exception_name_zh} ${row.waitingFor || ''}`
@@ -42,16 +68,50 @@ const selected = computed(() => {
   return filtered.value.filter(row => ids.has(row.id))
 })
 const selectedWaiting = computed(() => selected.value.filter(row => row.followupStatus === 'waiting_customer').length)
-watch([search, scope], () => { checked.value = [] })
+watch([search, scope, () => props.country, () => props.customer, () => props.channels], () => { checked.value = [] })
 
-async function load() {
-  busy.value = true
+async function exportManual() {
+  exporting.value = true
   try {
-    items.value = (await api<{ items: Row[] }>(endpoint)).items
+    const file = await api<Blob, 'blob'>(endpoint + '/export', {
+      method: 'POST', body: filtered.value.map(row => row.id), responseType: 'blob', timeout: 120000,
+    })
+    downloadBlob(file, '异常跟踪_人工异常.xlsx')
+  } catch (e) { message.error(e instanceof Error ? e.message : '导出失败') }
+  finally { exporting.value = false }
+}
+
+let loadRevision = 0
+async function load() {
+  const revision = ++loadRevision
+  loading.value = true
+  try {
+    const result = await api<{ items: Row[] }>(endpoint)
+    if (revision !== loadRevision) return
+    items.value = result.items
+    emit('loaded', items.value.length)
     const visible = new Set(filtered.value.map(row => row.id))
     checked.value = checked.value.filter(id => visible.has(id))
-  } catch (e) { message.error(e instanceof Error ? e.message : '加载失败') }
-  finally { busy.value = false }
+  } catch (e) {
+    if (revision === loadRevision) message.error(e instanceof Error ? e.message : '加载失败')
+  } finally {
+    if (revision === loadRevision) loading.value = false
+  }
+}
+
+async function scanFollowups() {
+  if (busy.value || saving.value) return
+  scanning.value = true
+  try {
+    const result = await runExceptionFollowup()
+    if (result.skipped) message.info(result.reason || '跟进扫描已跳过')
+    else message.success(`已扫描 ${result.scanned} 票人工异常，新增 ${result.created} 条跟进待办`)
+    await load()
+  } catch (e) {
+    message.error(e instanceof Error ? e.message : '跟进扫描失败')
+  } finally {
+    scanning.value = false
+  }
 }
 
 function edit(rows: Row[]) {
@@ -108,8 +168,14 @@ async function submit(rows: Row[], action: 'plan' | 'follow') {
 
 const columns: DataTableColumns<Row> = [
   { type: 'selection', fixed: 'left', width: 40, disabled: () => saving.value || busy.value },
-  { title: '运单号', key: 'shipment_no', render: row => h(NButton, { text: true, type: 'primary', onClick: () => emit('open', row.id) }, () => row.shipment_no) },
+  { title: '运单号', key: 'shipment_no', width: 190, render: row => h('div', { class: 'flex items-center gap-2' }, [
+    h(NButton, { text: true, type: 'primary', onClick: () => emit('open', row.id) }, () => row.shipment_no),
+    h(NButton, { text: true, title: '复制单号', 'aria-label': '复制单号', onClick: () => emit('copy', [row.shipment_no]) }, () => h(Copy, { size: 14 })),
+  ]) },
+  { title: '国家', key: 'country_code', width: 92, ellipsis: { tooltip: true }, render: row => props.countryLabel(row.country_code) },
   { title: '客户', key: 'customer' },
+  { title: '渠道', key: 'channel_code', width: 145, ellipsis: { tooltip: true },
+    render: row => row.channel_name_zh || row.channel_code || '—' },
   { title: '人工异常', key: 'exception_name_zh' },
   { title: '异常开始时间', key: 'exception_opened_time' },
   { title: '已持续', key: 'daysOpen', render: row => `${row.daysOpen} 天` },
@@ -128,18 +194,23 @@ const columns: DataTableColumns<Row> = [
   ]) },
 ]
 onMounted(load)
+useWorkspaceRefresh(() => {
+  // 批量跟进和扫描会在结束时统一刷新，避免逐票重读列表。
+  if (!saving.value && !scanning.value) void load()
+})
+const scopes = computed(() => [
+  { key: 'due', label: '今日需跟进', count: dueCount.value },
+  { key: 'waiting', label: '待客户回复', count: waitingCount.value },
+  { key: 'all', label: '全部', count: matching.value.length },
+])
+defineExpose({
+  scope, scopes, search, count: computed(() => filtered.value.length),
+  loading, scanning, saving, busy, exporting, load, exportManual, scanFollowups,
+})
 </script>
 
 <template>
-  <div class="space-y-4">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <NTabs v-model:value="scope" type="segment" size="small">
-        <NTabPane name="due" :tab="`今日需跟进 ${dueCount}`" />
-        <NTabPane name="waiting" :tab="`待客户回复 ${waitingCount}`" />
-        <NTabPane name="all" :tab="`全部 ${items.length}`" />
-      </NTabs>
-    </div>
-    <div class="flex gap-3"><NInput v-model:value="search" placeholder="搜索运单号、客户、异常" clearable /><NButton :loading="busy" :disabled="saving" @click="load">刷新</NButton></div>
+  <div class="space-y-2">
     <NAlert v-if="failed.length && !saving" type="warning" closable @close="failed = []">
       <div class="max-h-28 overflow-auto break-words">需核对 {{ failed.length }} 票 · {{ failed.join('、') }}</div>
     </NAlert>
@@ -148,8 +219,13 @@ onMounted(load)
       <span v-if="saving">正在处理 {{ progress.done }} / {{ progress.total }} 票</span>
       <template v-else>
         <strong>已选 {{ selected.length }} 票</strong>
-        <NButton size="small" :disabled="busy" @click="edit(selected)">批量设置跟进</NButton>
-        <NButton size="small" type="primary" :disabled="busy" @click="submit(selected, 'follow')">
+        <NButton size="small" :disabled="busy" @click="emit('copy', selected.map(row => row.shipment_no))">复制单号</NButton>
+        <NButton size="small" :loading="syncingRoutes" :disabled="busy"
+          title="仅更新选中运单的内部路由和明细状态，最多 200 票" @click="emit('sync-routes', selected.map(row => row.shipment_no))">
+          更新内部路由
+        </NButton>
+        <NButton size="small" :disabled="busy || syncingRoutes" @click="edit(selected)">批量设置跟进</NButton>
+        <NButton size="small" type="primary" :disabled="busy || syncingRoutes" @click="submit(selected, 'follow')">
           {{ selectedWaiting === selected.length ? '批量已催客户' : '批量已跟进' }}
         </NButton>
         <span class="text-xs text-secondary">
@@ -160,8 +236,14 @@ onMounted(load)
         <NButton class="ml-auto" size="small" text @click="checked = []">取消选择</NButton>
       </template>
     </div>
-    <NDataTable v-model:checked-row-keys="checked" :columns="columns" :data="filtered" :loading="busy" :row-key="row => row.id" :pagination="{ pageSize: 30 }" :scroll-x="1280">
-      <template #empty>{{ scope === 'due' && !search ? '今天没有到期的跟进' : '没有符合条件的异常' }}</template>
+    <NDataTable v-model:checked-row-keys="checked" :columns="columns" :data="filtered" :loading="busy" :row-key="row => row.id" :pagination="{ pageSize: 30 }" :scroll-x="1495">
+      <template #empty>
+        <div class="flex flex-col items-center gap-2 text-sm text-[var(--color-muted)]">
+          {{ scope === 'due' && !search ? '今天没有到期的跟进' : '没有符合条件的异常' }}
+          <NButton v-if="scope !== 'all' && !search && matching.length" text type="primary" size="small"
+            @click="scope = 'all'">查看全部 {{ matching.length }} 票</NButton>
+        </div>
+      </template>
     </NDataTable>
     <NModal :show="editing.length > 0" preset="card"
       :title="editing.length > 1 ? `批量设置跟进 · ${editing.length} 票` : `设置跟进 · ${editing[0]?.shipment_no || ''}`"

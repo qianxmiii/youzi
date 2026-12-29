@@ -6,7 +6,7 @@ import { NButton, NDatePicker, NDropdown, NInput, NModal, NSelect, useMessage, t
 import { Check, ChevronDown, Copy } from 'lucide-vue-next'
 import { api } from '@/api/client'
 import type { Shipment } from '@/types/shipment'
-import { syncShipmentsRouteStatusFromDps, syncTrackingAfterRouteAdd } from '@/api/shipments'
+import { type SignedRoute, syncShipmentsRouteStatusFromDps, syncTrackingAfterRouteAdd } from '@/api/shipments'
 import { ICON_STROKE } from '@/constants/icons'
 import { carrierRouteDate } from '@/utils/carrierRouteDate'
 import { normalizeRouteStatusLocalCode, ROUTE_STATUS_BADGE_TONE } from '@/constants/shipmentRouteStatus'
@@ -17,7 +17,7 @@ const props = defineProps<{
   allowShipmentSelection?: boolean
   carrierSource?: { trackingTime: string; trackingDesc: string } | null
 }>()
-const emit = defineEmits<{ close: []; updated: [] }>()
+const emit = defineEmits<{ close: []; updated: [signedRoute?: SignedRoute] }>()
 const message = useMessage()
 const busy = ref(false)
 const optionsLoading = ref(false)
@@ -297,6 +297,12 @@ async function submit() {
   if (busy.value || attempted.value || optionsLoading.value || invalid.value) return
   attempted.value = true; busy.value = true; error.value = ''
   try {
+    const target = targetShipments.value.length === 1 ? targetShipments.value[0] : undefined
+    const signedRoute = status.value === '601' && target?.waybillId ? {
+      waybillId: target.waybillId.trim(),
+      nodeTime: formatTime(nodeTime.value),
+      nodeDesc: warehousePreviews.value[0]?.description ?? resolvedDescription.value,
+    } : undefined
     const result = await api<{ items: Result[] }>('/api/v1/shipment-routes', {
       method: 'POST', retry: 0, timeout: 900_000,
       body: { ids: targetShipments.value.map(s => s.id), nodeTime: formatTime(nodeTime.value), estimatedDeliveryDate: formatTime(deliveryTime.value), nodeDesc: resolvedDescription.value, status: status.value },
@@ -305,7 +311,8 @@ async function submit() {
     if (result.items.every(r => r.status === 'success')) message.success('路由新增成功')
     else message.warning('部分运单需要核对，请查看逐票结果')
     await refreshAddedRoutes()
-    emit('updated')
+    const only = result.items.length === 1 ? result.items[0] : undefined
+    emit('updated', only?.status === 'success' && only.id === target?.id ? signedRoute : undefined)
   } catch (e) {
     error.value = (e as { data?: { detail?: string } })?.data?.detail || '请求未能确认完成，请先核对 DPS 路由，勿重复提交'
   } finally { busy.value = false }

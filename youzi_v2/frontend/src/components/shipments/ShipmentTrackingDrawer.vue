@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { displayCarrier } from '@/composables/useCarrierPrivacy'
+import { useShipmentSign } from '@/composables/useShipmentSign'
 import CarrierVisibilityToggle from '@/components/common/CarrierVisibilityToggle.vue'
-import { ExternalLink, RefreshCw, Signpost } from 'lucide-vue-next'
+import { Copy, Download, ExternalLink, RefreshCw, Signpost, UserRound } from 'lucide-vue-next'
 import { ICON_STROKE } from '@/constants/icons'
-import { NButton, NDrawer, NDrawerContent, useMessage } from 'naive-ui'
-import { computed, ref, watch } from 'vue'
-import { getShipment, getShipmentTrackingMilestones, syncShipmentsRouteStatusFromDps } from '@/api/shipments'
+import { NButton, NDrawer, NDrawerContent, NModal, useMessage } from 'naive-ui'
+import { computed, onUnmounted, ref, watch } from 'vue'
+import { downloadBlob } from '@/utils/downloadBlob'
+import { formatShipmentDetailSummaryLine, podFilename } from '@/utils/shipmentCopyFormat'
+import { checkShipmentPod, downloadShipmentPod, type SignedRoute, getShipment, getShipmentTrackingMilestones, syncShipmentsRouteStatusFromDps } from '@/api/shipments'
 import BillShipmentTimeline from '@/components/shipments/BillShipmentTimeline.vue'
 import ShipmentExceptionHistory from '@/components/shipments/ShipmentExceptionHistory.vue'
 import ShipmentRouteAddModal from '@/components/shipments/ShipmentRouteAddModal.vue'
@@ -15,6 +18,7 @@ import ShipmentTrackingTimeReview from '@/components/shipments/ShipmentTrackingT
 import VipStarBadge from '@/components/common/VipStarBadge.vue'
 import type { BillShipmentMilestones } from '@/constants/billMilestones'
 import {
+  isPodRouteEligible,
   resolveShipmentListStatusDisplay,
   routeStatusLabelZh,
 } from '@/constants/shipmentRouteStatus'
@@ -39,10 +43,13 @@ const props = defineProps<{
 const emit = defineEmits<{
   'update:show': [value: boolean]
   'shipment-updated': [shipment: Shipment]
+  signed: []
+  'pod-checked': []
   'tracking-link-opened': [shipmentId: string]
 }>()
 
 const message = useMessage()
+const { signing, confirmSign } = useShipmentSign()
 const syncingRouteStatus = ref(false)
 const trackingPanel = ref<InstanceType<typeof ShipmentTrackingPanel> | null>(null)
 const routeAddShow = ref(false)
@@ -77,6 +84,10 @@ watch([() => props.show, () => props.shipment?.id], () => {
 }, { immediate: true })
 
 function shipmentUpdated(row: Shipment) {
+  if (props.shipment?.id === row.id && row.podStatus !== props.shipment.podStatus && row.podSupported
+      && !['unknown', 'checking'].includes(podState.value) && row.podStatus) {
+    podState.value = row.podStatus
+  }
   emit('shipment-updated', row)
   if (props.shipment?.id === row.id) void loadMilestones()
 }
@@ -141,14 +152,17 @@ function openTrackUrl() {
   window.open(url, '_blank', 'noopener,noreferrer')
 }
 
-async function copyShipmentNo() {
-  const sn = props.shipment?.shipmentNo?.trim()
-  if (!sn) return
+async function copyShipmentInfo(detail: boolean) {
+  const row = props.shipment
+  if (!row?.shipmentNo?.trim()) return
+  const text = detail
+    ? formatShipmentDetailSummaryLine(row, { useCustomerPreference: true })
+    : row.shipmentNo.trim()
   try {
-    await navigator.clipboard.writeText(sn)
-    message.success('已复制运单号')
+    await navigator.clipboard.writeText(text)
+    message.success(detail ? '已复制运单明细' : '已复制运单号')
   } catch {
-    message.error('复制失败')
+    message.error('复制失败，请检查浏览器权限')
   }
 }
 
@@ -156,7 +170,7 @@ async function syncRouteStatus() {
   const s = props.shipment
   if (!s?.shipmentNo || syncingRouteStatus.value) return
   if (!s.waybillId?.trim()) {
-    message.warning('无 DPS 运单 ID，请先在运单管理「更新选中运单」补全')
+    message.warning('缺少 DPS 运单 ID，请在运单列表勾选本票，点击更新按钮旁的箭头，选择「更新运单」')
     return
   }
   syncingRouteStatus.value = true
@@ -189,7 +203,98 @@ function openRouteAdd(source: Pick<CarrierTrackingLog, 'trackingTime' | 'trackin
   routeAddShow.value = true
 }
 
-async function refreshAfterRouteAdd() {
+const downloadingPods = ref(new Set<string>())
+const podRouteEligible = computed(() => isPodRouteEligible(props.shipment?.routeStatus))
+type PodState = NonNullable<Shipment['podStatus']> | 'checking' | 'notReady'
+const podState = ref<PodState>('unknown')
+const podLabels: Record<PodState, string> = {
+  notReady: '暂不可查', unknown: '未查询', checking: '查询中', available: '', missing: '未上传',
+  failed: '查询失败', unsupported: '暂不支持',
+}
+let podRevision = 0
+
+async function refreshPod() {
+  const revision = ++podRevision
+  const row = props.shipment
+  podState.value = 'unknown'
+  if (!props.show || !row) return
+  if (!podRouteEligible.value) {
+    podState.value = 'notReady'
+    return
+  }
+  if (row.podSupported === false) {
+    podState.value = 'unsupported'
+    return
+  }
+  if (row.podSupported === undefined) return
+  podState.value = 'checking'
+  let status: PodState
+  try {
+    status = (await checkShipmentPod(row.id)).podStatus
+  } catch {
+    status = 'failed'
+  }
+  if (revision !== podRevision || row.id !== props.shipment?.id || !props.show) return
+  podState.value = status
+  if (status !== row.podStatus) emit('pod-checked')
+}
+
+watch([() => props.show, () => props.shipment?.id, () => props.shipment?.carrierCode,
+  () => props.shipment?.routeStatus, () => props.shipment?.podSupported], refreshPod, { immediate: true })
+onUnmounted(() => { podRevision++ })
+
+const previewUrl = ref('')
+const previewName = ref('')
+let previewVersion = 0
+function closePreview() {
+  previewVersion++
+  if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
+  previewUrl.value = ''
+}
+watch([() => props.show, () => props.shipment?.id], closePreview)
+onUnmounted(closePreview)
+
+async function downloadPod(preview = false) {
+  const version = previewVersion
+  const row = props.shipment
+  if (!podRouteEligible.value || !row?.podSupported || podState.value !== 'available' || downloadingPods.value.has(row.id)) return
+  downloadingPods.value.add(row.id)
+  try {
+    const file = await downloadShipmentPod(row.id)
+    if (!preview) {
+      downloadBlob(file, podFilename(row))
+    } else if (version === previewVersion && props.show && row.id === props.shipment?.id) {
+      previewName.value = podFilename(row)
+      previewUrl.value = URL.createObjectURL(file)
+    }
+  } catch (e) {
+    if (version === previewVersion && props.shipment?.id === row.id) {
+      podState.value = 'failed'
+      message.warning(e instanceof Error ? e.message : 'POD 下载失败，请稍后重试')
+    }
+  } finally {
+    downloadingPods.value.delete(row.id)
+    emit('pod-checked')
+  }
+}
+
+function signCurrentShipment(row = props.shipment, signedRoute?: SignedRoute) {
+  if (!row || !props.show || row.id !== props.shipment?.id) return
+  confirmSign([row], async () => {
+    emit('signed')
+    const [current, tracking] = await Promise.allSettled([
+      getShipment(row.id),
+      props.show && props.shipment?.id === row.id ? trackingPanel.value?.reloadInternalTracking() : undefined,
+    ])
+    if (props.shipment?.id !== row.id) return
+    shipmentUpdated(current.status === 'fulfilled' ? current.value : { ...row, statusCode: '3' })
+    if (current.status === 'rejected' || tracking.status === 'rejected') {
+      message.warning('已签收，部分轨迹信息未刷新，请重新打开抽屉')
+    }
+  }, undefined, signedRoute)
+}
+
+async function refreshAfterRouteAdd(signedRoute?: SignedRoute) {
   const shipmentId = routeAddShipments.value[0]?.id
   if (!shipmentId || !props.show || props.shipment?.id !== shipmentId) return
   const [shipmentResult, trackingResult] = await Promise.allSettled([
@@ -197,8 +302,15 @@ async function refreshAfterRouteAdd() {
     trackingPanel.value?.reloadInternalTracking(),
   ])
   if (!props.show || props.shipment?.id !== shipmentId) return
-  if (shipmentResult.status === 'fulfilled') shipmentUpdated(shipmentResult.value)
-  else void loadMilestones()
+  if (shipmentResult.status === 'fulfilled') {
+    const row = shipmentResult.value
+    shipmentUpdated(row)
+    if (signedRoute && routeAddShow.value && row.waybillId?.trim() === signedRoute.waybillId
+        && ['2', 'IN_TRANSIT'].includes(row.statusCode ?? '')) {
+      routeAddShow.value = false
+      signCurrentShipment(row, signedRoute)
+    }
+  } else void loadMilestones()
   if (shipmentResult.status === 'rejected' || trackingResult.status === 'rejected') {
     message.warning('轨迹抽屉刷新失败，可在新增路由弹窗重新回读')
   }
@@ -225,7 +337,7 @@ async function refreshAfterRouteAdd() {
               :disabled="!shipment.shipmentNo?.trim()"
               title="点击复制运单号"
               :aria-label="`运单号 ${shipment.shipmentNo}，点击复制`"
-              @click="copyShipmentNo"
+              @click="copyShipmentInfo(false)"
             >
               {{ shipment.shipmentNo }}
             </button>
@@ -253,6 +365,52 @@ async function refreshAfterRouteAdd() {
               {{ headerStatusDisplay.label }}
             </button>
             <VipStarBadge v-if="shipment.isVip" size="md" />
+            <NButton size="tiny" secondary class="ml-auto" :disabled="!shipment.shipmentNo?.trim()"
+              @click="copyShipmentInfo(true)">
+              <template #icon><Copy :size="14" :stroke-width="ICON_STROKE" aria-hidden="true" /></template>
+              复制明细
+            </NButton>
+          </div>
+
+          <div class="status-row">
+            <div class="customer-status">
+              <span class="customer-badge" :title="shipment.customer?.trim() || '未填写客户'">
+                <UserRound class="customer-icon" :size="14" :stroke-width="ICON_STROKE" aria-hidden="true" />
+                <span class="sr-only">客户</span>
+                <span class="drawer-customer">{{ shipment.customer?.trim() || '—' }}</span>
+              </span>
+              <span
+                v-if="shipment.statusCode?.trim()"
+                class="status-badge"
+                :class="dpsPreportStatusBadgeClass(shipment.statusCode)"
+              >
+                {{ shipmentStatusLabel(shipment.statusCode) }}
+              </span>
+            </div>
+            <div class="status-actions">
+              <NButton
+                v-if="['2', 'IN_TRANSIT'].includes(shipment.statusCode ?? '')"
+                size="tiny"
+                secondary
+                type="primary"
+                :disabled="signing || syncingRouteStatus || trackingPanel?.updating || !shipment.waybillId?.trim()"
+                :title="shipment.waybillId?.trim() ? '在 DPS 签收当前运单' : '缺少 DPS 运单 ID，请先更新运单'"
+                @click="signCurrentShipment()"
+              >签收订单</NButton>
+              <NButton size="tiny" secondary :type="podState === 'available' ? 'primary' : 'default'"
+                :disabled="podState !== 'available'"
+                :loading="downloadingPods.has(shipment.id)" title="下载签收回单" aria-label="下载 POD" @click="downloadPod()">
+                <template #icon><Download :size="14" :stroke-width="ICON_STROKE" /></template>
+                POD
+              </NButton>
+              <NButton v-if="podState === 'available'" size="tiny" quaternary
+                :disabled="downloadingPods.has(shipment.id)" @click="downloadPod(true)">预览 POD</NButton>
+              <span v-else class="text-xs text-muted">{{ podLabels[podState] }}</span>
+              <NButton v-if="podState === 'failed' || podState === 'missing'" size="tiny" quaternary
+                title="重新查询 POD" aria-label="重新查询 POD" @click="refreshPod">
+                <template #icon><RefreshCw :size="13" :stroke-width="ICON_STROKE" /></template>
+              </NButton>
+            </div>
           </div>
 
           <div v-if="transferNumber" class="transfer-row">
@@ -269,15 +427,6 @@ async function refreshAfterRouteAdd() {
               </button>
               <span v-else class="transfer-value">{{ transferNumber.number }}</span>
             </ShipmentTransferCopyPopover>
-          </div>
-
-          <div v-if="shipment.statusCode?.trim()" class="status-row">
-            <span
-              class="status-badge"
-              :class="dpsPreportStatusBadgeClass(shipment.statusCode)"
-            >
-              {{ shipmentStatusLabel(shipment.statusCode) }}
-            </span>
           </div>
         </div>
       </template>
@@ -381,6 +530,13 @@ async function refreshAfterRouteAdd() {
       </div>
     </NDrawerContent>
   </NDrawer>
+  <NModal :show="!!previewUrl" preset="card" title="POD 预览" style="width: min(960px, 94vw)"
+    @update:show="closePreview">
+    <template #header-extra>
+      <a :href="previewUrl" :download="previewName" class="mr-4 text-primary">下载 PDF</a>
+    </template>
+    <iframe v-if="previewUrl" :src="previewUrl" title="签收回单" style="width:100%;height:74vh;border:0" />
+  </NModal>
   <ShipmentRouteAddModal
     :show="routeAddShow"
     :shipments="routeAddShipments"
@@ -410,6 +566,10 @@ async function refreshAfterRouteAdd() {
   overflow: hidden;
 }
 
+.shipment-tracking-drawer-content :deep(.n-drawer-header__main) {
+  min-width: 0;
+}
+
 .drawer-header {
   display: flex;
   flex-direction: column;
@@ -423,7 +583,52 @@ async function refreshAfterRouteAdd() {
   gap: 0.5rem;
 }
 
+.customer-status,
+.status-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+.customer-status {
+  flex: 1 1 10rem;
+}
+
+.customer-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 2px 9px;
+  border-radius: 9999px;
+  color: var(--tag-sky-fg);
+  background: var(--tag-sky-bg);
+}
+
+.customer-icon,
+.customer-status .status-badge {
+  flex-shrink: 0;
+}
+
+.status-actions {
+  margin-left: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.drawer-customer {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
 .shipment-no {
+  overflow-wrap: anywhere;
   font-family: "Microsoft YaHei UI Bold", "MicrosoftYaHeiUI-Bold", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   font-size: 1.375rem;
   font-weight: 700;
@@ -470,8 +675,16 @@ async function refreshAfterRouteAdd() {
   color: var(--color-fg);
 }
 
+.transfer-row .tracking-link,
+.transfer-row .transfer-value {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
 .status-row {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   align-items: center;
   padding-top: 0.125rem;
 }

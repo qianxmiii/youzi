@@ -97,12 +97,18 @@ _LIST_FROM = (
     f"AND s.carrier_code = crc_by_id.carrier_id "
     f"LEFT JOIN {CUSTOMERS_TABLE} cu ON TRIM(s.customer) = cu.customer_name"
 )
+_POD_STATUS_SQL = (
+    "CASE WHEN s.pod_carrier_code = TRIM(COALESCE(s.carrier_code, '')) "
+    "THEN COALESCE(s.pod_status, 'unknown') ELSE 'unknown' END"
+)
 _LIST_SELECT = (
+    f"{_POD_STATUS_SQL} AS _pod_status, "
     f"{EXPRESS_NUMBER_STATE_SQL} AS _missing_express_number, "
     "s.*, cc.name_zh AS _channel_name_zh, cc.category AS _channel_category, "
     "COALESCE(NULLIF(TRIM(crc.name_zh), ''), NULLIF(TRIM(crc_by_id.name_zh), '')) "
     "AS _carrier_name_zh, "
     "cu.track_query_lang AS _customer_track_query_lang, "
+    "cu.copy_ref_shipment_no AS _copy_ref_shipment_no, "
     f"EXISTS(SELECT 1 FROM {CANDIDATES_TABLE} c "
     f"WHERE c.shipment_id = s.id AND {PENDING_REVIEW_SQL}) "
     f"AS _has_pending_tracking_time_review"
@@ -201,6 +207,7 @@ def _row_to_api(row: sqlite3.Row) -> dict[str, Any]:
     return {
         "id": row["id"],
         "shipmentNo": row["shipment_no"],
+        "podStatus": row["_pod_status"] if "_pod_status" in row.keys() else "unknown",
         "commerceMarks": [],
         "commerceMarkIds": [],
         "customer": row["customer"],
@@ -255,6 +262,7 @@ def _row_to_api(row: sqlite3.Row) -> dict[str, Any]:
         "missingExpressNumber": row["_missing_express_number"] if "_missing_express_number" in row.keys() else None,
         "trackingNumber": row["tracking_number"],
         "expressCode": row["express_code"] if "express_code" in row.keys() else None,
+        "copyRefShipmentNo": "_copy_ref_shipment_no" in row.keys() and bool(row["_copy_ref_shipment_no"]),
         "customerLang": (
             "en"
             if (
@@ -538,6 +546,7 @@ class ShipmentsRepository:
         pending_tracking_time_review: bool | None = None,
         min_stale_days: int | None = None,
         no_tracking: bool | None = None,
+        pod_status: str | None = None,
         no_zipcode: bool | None = None,
         missing_amazon_refs: bool | None = None,
         missing_express_number: bool | None = None,
@@ -784,6 +793,15 @@ class ShipmentsRepository:
             frag, frag_params = internal_stale_days_sql(int(min_stale_days))
             conditions.append(frag)
             params.extend(frag_params)
+        if pod_status:
+            if pod_status not in {"unknown", "missing", "available", "failed", "unsupported"}:
+                raise ValueError("无效的 POD 状态")
+            conditions.append(
+                "(s.status_code IN ('3', 'DELIVERED') OR (s.status_code IN ('2', 'IN_TRANSIT') "
+                "AND s.route_status IN ('TRUCK_DISPATCH_APPOINTED', '509', '509.0', 'TRACK_SIGNED', '601', '601.0'))) "
+                f"AND ({_POD_STATUS_SQL}) = ?"
+            )
+            params.append(pod_status)
         if no_zipcode:
             conditions.append("(s.zipcode IS NULL OR TRIM(s.zipcode) = '')")
         if missing_amazon_refs:
@@ -1282,6 +1300,16 @@ class ShipmentsRepository:
             shipment_no, latest_time, latest_desc, log_count=log_count
         )
 
+    def record_pod_status(self, shipment_no: str, carrier: str, status: str) -> None:
+        code = (carrier or "").strip()
+        with self._database.lock, self._conn:
+            self._conn.execute(
+                f"UPDATE {TABLE_NAME} SET pod_status = ?, pod_carrier_code = ? "
+                "WHERE shipment_no = ? AND TRIM(COALESCE(carrier_code, '')) = ? "
+                "AND (pod_status IS NOT ? OR pod_carrier_code IS NOT ?)",
+                (status, code, shipment_no, code, status, code),
+            )
+
     def set_carrier_id_if_empty(self, shipment_no: str, carrier_id: str) -> bool:
         """承运商侧单号/工作号：仅当库内为空时写入，返回是否新写入。"""
         sn = shipment_no.strip()
@@ -1498,7 +1526,7 @@ class ShipmentsRepository:
                 placeholders = ", ".join("?" * len(cleaned))
                 rows = self._conn.execute(
                     f"""
-                    SELECT shipment_no, customer, carrier_code, supplier_name, carrier_id,
+                    SELECT shipment_no, customer, carrier_code, supplier_name, carrier_id, route_status,
                            tracking_number, ctns, latest_carrier_time, latest_carrier_desc,
                            NOT ({carrier_eligible_sql}) AS is_fcl_carrier
                     FROM {TABLE_NAME} AS s
@@ -1512,7 +1540,7 @@ class ShipmentsRepository:
             else:
                 rows = self._conn.execute(
                     f"""
-                    SELECT shipment_no, customer, carrier_code, supplier_name, carrier_id,
+                    SELECT shipment_no, customer, carrier_code, supplier_name, carrier_id, route_status,
                            tracking_number, ctns, latest_carrier_time, latest_carrier_desc,
                            NOT ({carrier_eligible_sql}) AS is_fcl_carrier
                     FROM {TABLE_NAME} AS s
@@ -1527,6 +1555,7 @@ class ShipmentsRepository:
                 "shipment_no": r["shipment_no"],
                 "customer": r["customer"] or "",
                 "carrier_code": r["carrier_code"] or "",
+                "route_status": r["route_status"],
                 "supplier_name": r["supplier_name"] or "",
                 "carrier_id": r["carrier_id"] or "",
                 "tracking_number": r["tracking_number"] or "",
@@ -1576,6 +1605,16 @@ class ShipmentsRepository:
         if row is None:
             return None
         return self._enrich_subscribed(_row_to_api(row))
+
+    def existing_shipment_nos(self, nos: list[str]) -> set[str]:
+        if not nos:
+            return set()
+        placeholders = ",".join("?" for _ in nos)
+        with self._database.lock:
+            return {row[0] for row in self._conn.execute(
+                f"SELECT UPPER(shipment_no) FROM {TABLE_NAME} WHERE UPPER(shipment_no) IN ({placeholders})",
+                nos,
+            )}
 
     def get_by_shipment_no(self, shipment_no: str) -> dict[str, Any] | None:
         with self._database.lock:

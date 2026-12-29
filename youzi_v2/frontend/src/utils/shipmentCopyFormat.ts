@@ -167,8 +167,9 @@ function normCopyKey(value: string): string {
 }
 
 export type ShipmentDetailCopyOptions = {
-  /** 是否包含关联单号；默认 true（转单号/DW/数据等沿用） */
+  /** 手动指定时优先于客户偏好，未指定且未启用偏好时保留关联单号。 */
   includeRefShipmentNo?: boolean
+  useCustomerPreference?: boolean
 }
 
 /** 关联单号、客户编号、货件号；关联单号与货件号相同（忽略大小写）只保留一处 */
@@ -176,7 +177,7 @@ export function shipmentDetailIdentifierPartsForCopy(
   row: Shipment,
   options?: ShipmentDetailCopyOptions,
 ): string[] {
-  const includeRef = options?.includeRefShipmentNo !== false
+  const includeRef = options?.includeRefShipmentNo ?? (!options?.useCustomerPreference || !!row.copyRefShipmentNo)
   const ref = includeRef ? cell(row.refShipmentNo) : ''
   const customerNo = cell(row.customerNo)
   const shipmentId = cell(row.customerShipmentId)
@@ -212,6 +213,42 @@ export function formatShipmentDetailSummaryLine(
   ])
 }
 
+export const shipmentNotices = [
+  { key: 'chinaInspection', zh: '中国海关查验', en: 'Chinese Customs Inspection.' },
+  { key: 'usInspection', zh: '美国海关查验', en: 'US Customs Inspection.' },
+] as const
+
+export function formatShipmentNoticeCopyText(rows: Shipment[], notice: typeof shipmentNotices[number]): string {
+  return rows.map(row => {
+    const detail = formatShipmentDetailSummaryLine(row, { useCustomerPreference: true })
+    return `${detail}\n-- ${isEnglishShipmentCopyContext(row) ? notice.en : notice.zh}`
+  }).join('\n\n')
+}
+
+export function podFilename(row: Shipment, extension = '.pdf', index?: number): string {
+  const detail = formatShipmentDetailSummaryLine(row, { useCustomerPreference: true })
+  const suffix = (index == null ? ' POD' : ' POD-' + index) + extension
+  const filename = detail.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 255 - suffix.length).trimEnd()
+  return filename + suffix
+}
+
+/** 按勾选顺序分配目录，异步下载、分包时同一客户始终使用同一目录。 */
+export function podCustomerFolders(rows: Shipment[]): Map<string, string> {
+  const folders = new Map<string, string>()
+  const used = new Set<string>()
+  for (const row of rows) {
+    const customer = row.customer?.trim() || ''
+    if (folders.has(customer)) continue
+    let base = customer.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 80).replace(/[. ]+$/, '') || '未填写客户'
+    if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(base)) base = '_' + base
+    let folder = base
+    for (let n = 2; used.has(folder.toLowerCase()); n++) folder = base + ' (' + n + ')'
+    used.add(folder.toLowerCase())
+    folders.set(customer, folder)
+  }
+  return folders
+}
+
 /** 运单明细摘要 + 可选第二行计费重 */
 export function formatShipmentDetailSummaryBlock(
   row: Shipment,
@@ -231,10 +268,12 @@ export function formatShipmentTrackingNumberSuffixLine(row: Shipment): string {
 }
 
 /** 明细摘要 + 转单号（有则第二行 `-- 承运商 转单号`）；供「复制转单号」使用 */
-export function formatShipmentDetailSummaryWithTrackingBlock(row: Shipment): string {
-  const head = formatShipmentDetailSummaryLine(row)
+export function formatShipmentDetailSummaryWithTrackingBlock(row: Shipment, includeZip = false): string {
+  const head = formatShipmentDetailSummaryLine(row, { useCustomerPreference: true })
   const tn = formatShipmentTrackingNumberSuffixLine(row)
-  return tn ? `${head}\n${tn}` : head
+  if (!tn) return head
+  const zip = includeZip ? zipForCopy(row.zipcode) : ''
+  return `${head}\n${tn}${zip ? ` ZIP: ${zip}` : ''}`
 }
 
 /** 多行运单明细摘要（不含转单号），运单之间只换行 */
@@ -288,7 +327,7 @@ export function formatPreportShipmentDataCopyText(rows: Shipment[], basis: 'kg' 
  * 「复制转单号」：沿用原运单明细规则（明细行 + 可选第二行 `-- 承运商 转单号`），
  * 运单之间空一行。
  */
-export function formatShipmentTrackingNumbersCopyText(rows: Shipment[]): string {
+export function formatShipmentTrackingNumbersCopyText(rows: Shipment[], includeZip = false): string {
   if (!rows.length) return ''
-  return rows.map((row) => formatShipmentDetailSummaryWithTrackingBlock(row)).join('\n\n')
+  return rows.map((row) => formatShipmentDetailSummaryWithTrackingBlock(row, includeZip)).join('\n\n')
 }

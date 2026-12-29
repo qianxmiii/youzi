@@ -15,7 +15,9 @@ def complete(task, body, status):
     data = body if isinstance(body,dict) else {}
     labels = {'total':'总票数','created':'新增','updated':'已更新','unchanged':'无变化','failed':'失败','notFound':'未找到','checked':'已核对','matched':'件数一致','logCount':'轨迹条数'}
     stats = [{'label':label,'value':data[key]} for key,label in labels.items() if isinstance(data.get(key),(int,float))]
-    errors = [str(x) for x in data.get('errors',[]) if x] if isinstance(data.get('errors'),list) else []
+    route_issues = data.get('routeIssues') if isinstance(data.get('routeIssues'), list) else []
+    # 选中同步的逐票结果已涵盖 errors 的摘要，不重复写入历史。
+    errors = [str(x) for x in data.get('errors',[]) if x] if not route_issues and isinstance(data.get('errors'),list) else []
     for key in ('error','detail'):
         if data.get(key): errors.append(str(data[key]))
     if data.get('skipped') is True: errors.append(str(data.get('reason') or '任务已跳过'))
@@ -25,7 +27,11 @@ def complete(task, body, status):
     if steps:
         stats += [{'label':labels[key],'value':sum(s.get(key,0) or 0 for s in steps)} for key in ('created','updated','failed')]
     issues = data.get('issues',[]) if isinstance(data.get('issues'),list) else []
-    if 'issues' in data:
+    if route_issues:
+        issues = route_issues
+        task['resultKind'] = 'route'
+        stats.append({'label': '需核对', 'value': len(issues), 'tone': 'warning'})
+    elif 'issues' in data:
         task['resultKind']='ctns'
         stats += [{'label':'件数不一致','value':sum(r.get('kind')=='mismatch' for r in issues)},{'label':'查询异常','value':sum(r.get('kind')!='mismatch' for r in issues)}]
     remarks = data.get('remarkResults')

@@ -23,6 +23,7 @@ from .sync_log import make_sync_logger
 from .tracking_time_writeback import recalculate_for_shipment
 from ..carrier_tracking_entry import latest_from_logs
 from ..last_mile_tracking import is_conwest_tracking_number, resolve_conwest_writeback
+from .carrier_pod import is_senlei, pod_route_eligible
 from .carrier_vendors import (
     BATCH_SIZE,
     build_vendor_maps,
@@ -173,7 +174,14 @@ def sync_carrier_tracking(
 
             platform = detect_platform(vendor)
             batch_nos = [r["shipment_no"] for r in batch]
-            if platform == "txfba":
+            pod_states: dict[str, str] = {}
+            pod_nos = {r["shipment_no"] for r in batch if is_senlei(vendor) and pod_route_eligible(r.get("route_status"))}
+            if platform == "rtb56":
+                tracking_map = {
+                    sn: fetch_tracking_one(sn, vendor, pod_states=pod_states if sn in pod_nos else None)
+                    for sn in batch_nos
+                }
+            elif platform == "txfba":
                 tracking_map = fetch_txfba_batch_for_rows(batch, vendor, log=out_log)
             elif platform == "wy":
                 tracking_map = fetch_wy_batch_for_rows(batch, vendor, log=out_log)
@@ -211,6 +219,7 @@ def sync_carrier_tracking(
                             row,
                             alt_vendor,
                             log=out_log,
+                            pod_states=pod_states if sn in pod_nos and is_senlei(alt_vendor) else None,
                         )
                         if alt_logs:
                             out_log(
@@ -227,6 +236,8 @@ def sync_carrier_tracking(
                             out_log(
                                 f"[承运商轨迹] {sn} 备用「{alt_name}」未命中：{alt_err}"
                             )
+                if sn in pod_states:
+                    shipments_repo.record_pod_status(sn, row.get("carrier_code"), pod_states[sn])
                 cid = (carrier_id or "").strip()
                 if cid:
                     existing_cid = (row.get("carrier_id") or "").strip()

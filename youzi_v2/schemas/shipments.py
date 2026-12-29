@@ -315,7 +315,7 @@ class ShipmentUpdateIn(BaseModel):
 
     def to_payload(self) -> dict[str, Any]:
         out = self.model_dump(exclude_none=True, exclude={"push_amz_update"})
-        for name in ("carrier_id", "tracking_number", "expected_delivery_time"):
+        for name in ("carrier_code", "carrier_id", "tracking_number", "express_code", "expected_delivery_time"):
             if name in self.model_fields_set and getattr(self, name) is None:
                 out[name] = None
         return out
@@ -332,7 +332,15 @@ class ShipmentBatchIdsIn(BaseModel):
     )
 
 
+class SignedRouteIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    waybillId: str = Field(min_length=1)
+    nodeTime: str = Field(min_length=1)
+    nodeDesc: str = Field(min_length=1, max_length=2000)
+
+
 class ShipmentSignIn(BaseModel):
+    signedRoute: SignedRouteIn | None = None
     model_config = ConfigDict(extra="forbid")
     ids: list[str] = Field(min_length=1, max_length=50)
 
@@ -526,6 +534,11 @@ class ShipmentDpsSyncByOrderResult(BaseModel):
     errors: list[str] = Field(default_factory=list)
 
 
+class ShipmentRouteIssue(BaseModel):
+    shipment_no: str = Field(alias="shipmentNo")
+    message: str
+
+
 class ShipmentDpsRouteStatusSyncResult(BaseModel):
     """按 waybillId 拉取明细状态轨迹并回写。"""
 
@@ -541,6 +554,7 @@ class ShipmentDpsRouteStatusSyncResult(BaseModel):
     missing_waybill_id_nos: list[str] = Field(
         default_factory=list, alias="missingWaybillIdNos"
     )
+    route_issues: list[ShipmentRouteIssue] = Field(default_factory=list, alias="routeIssues")
     customs_exception_opened: int = Field(default=0, alias="customsExceptionOpened")
     customs_exception_closed: int = Field(default=0, alias="customsExceptionClosed")
     errors: list[str] = Field(default_factory=list)

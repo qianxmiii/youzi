@@ -35,6 +35,8 @@ CREATE TABLE {TABLE_NAME} (
     supplier_name TEXT,
     carrier_code TEXT,
     carrier_id TEXT,
+    pod_status TEXT,
+    pod_carrier_code TEXT,
     waybill_id TEXT,
     remark TEXT,
     tracking_number TEXT,
@@ -138,6 +140,9 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute(
             f"ALTER TABLE {TABLE_NAME} ADD COLUMN carrier_log_count INTEGER NOT NULL DEFAULT 0"
         )
+    for column in ("pod_status", "pod_carrier_code"):
+        if column not in cols:
+            conn.execute(f"ALTER TABLE {TABLE_NAME} ADD COLUMN {column} TEXT")
     if "carrier_id" not in cols:
         conn.execute(f"ALTER TABLE {TABLE_NAME} ADD COLUMN carrier_id TEXT")
     if "waybill_id" not in cols:

@@ -86,21 +86,26 @@ export async function trackTask<T>(title: string, operation: (taskId: string) =>
     const data = result as Record<string, unknown>
     const labels: Record<string, string> = {checked:'已核对', matched:'件数一致', total:'总票数', updated:'已更新', skipped:'跳过', empty:'无轨迹', notFound:'未找到', logCount:'轨迹条数', created:'新增', unchanged:'无变化', failed:'失败', remoteTotal:'远端票数'}
     const counts = Object.entries(labels).filter(([key]) => typeof data[key] === 'number').map(([key, label]) => `${label} ${data[key]}`)
-    const issues = Array.isArray(data.issues) ? data.issues as TaskRow[] : []
+    const routeIssues = Array.isArray(data.routeIssues) ? data.routeIssues as TaskRow[] : []
+    const issues = routeIssues.length ? routeIssues : Array.isArray(data.issues) ? data.issues as TaskRow[] : []
     const remarkRows = Array.isArray(data.remarkResults)
       ? (data.remarkResults as (TaskRow & { status: 'success' | 'failed' | 'unknown' })[]).map(row => ({
         shipmentNo: row.shipmentNo,
         message: `${{ success: '成功', failed: '失败', unknown: '待核对' }[row.status]} · ${row.message}`,
       }))
       : []
-    const errors = Array.isArray(data.errors) ? data.errors.map(String) : []
+    const errors = !routeIssues.length && Array.isArray(data.errors) ? data.errors.map(String) : []
     if (typeof data.error === 'string' && data.error.trim()) errors.push(data.error)
     if (data.skipped === true) errors.push(typeof data.reason === 'string' ? data.reason : '任务已跳过，未执行')
     const steps = Array.isArray(data.steps) ? data.steps as {label:string; skipped?:boolean; reason?:string; error?:string; created?:number; updated?:number; failed?:number}[] : []
     const stepDetails = steps.map(step => `${step.label}：${step.skipped ? step.reason || '已跳过' : step.error || `新增 ${step.created || 0} · 更新 ${step.updated || 0} · 失败 ${step.failed || 0}`}`)
     for (const step of steps) if (step.error || step.skipped) errors.push(`${step.label}：${step.error || step.reason || '已跳过'}`)
     task.stats = Object.entries(labels).filter(([key]) => typeof data[key] === 'number').map(([key, label]) => ({ label, value: data[key] as number, tone: key === 'matched' || key === 'updated' ? 'success' : undefined }))
-    if (Array.isArray(data.issues)) {
+    if (routeIssues.length) {
+      task.resultKind = 'route'
+      task.rows = routeIssues
+      task.stats.push({ label: '需核对', value: routeIssues.length, tone: 'warning' })
+    } else if (Array.isArray(data.issues)) {
       task.resultKind = 'ctns'
       task.rows = issues.map(row => ({ ...row }))
       task.stats.push({label:'件数不一致', value:issues.filter(row => row.kind === 'mismatch').length, tone:'warning'}, {label:'查询异常', value:issues.filter(row => row.kind !== 'mismatch').length, tone:'warning'})

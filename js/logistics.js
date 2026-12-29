@@ -134,11 +134,12 @@ function validateBoxes(rows) {
         cells.forEach((cell, i) => {
             const key = keys[i];
             const value = Number(cell.value);
-            const invalid = active && (!Number.isFinite(value) || value <= 0 ||
-                (key === 'quantity' && !Number.isSafeInteger(value)));
+            const invalid = active && (cell.value === '' || !Number.isFinite(value) ||
+                (key === 'quantity' ? value < 0 || !Number.isSafeInteger(value) :
+                    key === 'weight' ? value < 0 : value <= 0));
             cell.classList.toggle('is-invalid', invalid);
             if (invalid) errors.push('第' + (index + 1) + '行' + labels[key] +
-                (key === 'quantity' ? '须为正整数' : '须大于 0'));
+                (key === 'quantity' ? '须为非负整数' : key === 'weight' ? '须为非负数，未知可填 0' : '须大于 0'));
             box[key] = value;
         });
         if (active) boxes.push(box);
@@ -190,7 +191,7 @@ function calculate() {
         let weight = new Decimal(row.querySelector('.weight').value || 0);
         let quantity = new Decimal(row.querySelector('.quantity').value || 0);
 
-        sizeinfo += `\n${weight}kg ${length}*${width}*${height}cm ${quantity}${new Decimal(weight).greaterThanOrEqualTo(50) ? '托' : '箱'}`;
+        if (quantity.gt(0)) sizeinfo += `\n${weight.gt(0) ? weight + 'kg ' : ''}${length}*${width}*${height}cm ${quantity}${new Decimal(weight).greaterThanOrEqualTo(50) ? '托' : '箱'}`;
         // 计算体积 (cbm)
         const singleBoxVolume = length.mul(width).mul(height);
         const rowBoxVolume = singleBoxVolume.mul(quantity);
@@ -263,7 +264,7 @@ function calculate() {
         totalBoxVolume = totalBoxVolume.add(rowBoxVolume);
 
         // 检查规则
-        if (rules) {
+        if (rules && quantity.gt(0)) {
             let isOver = false;
             let warningStr = `第 ${index + 1} 行：${quantity} 箱，`;
             if (weight.greaterThan(rules.maxWeight)) {
@@ -312,6 +313,8 @@ function calculate() {
     if (!totalWeight.equals(0) && !totalVolume.equals(0)) {
         let volumeRatio = totalWeight.dividedBy(totalVolume);
         document.getElementById('volume-ratio').innerText = volumeRatio.toFixed(0);
+    } else {
+        document.getElementById('volume-ratio').innerText = '0';
     }
 
      // 更新汇总信息
@@ -331,7 +334,7 @@ function calculate() {
              }
          }
      }
-     document.getElementById('summary-desc').textContent = `${totalQuantity}${quantityUnit} ${totalWeight}kg ${totalVolume}cbm`;
+     document.getElementById('summary-desc').textContent = `${totalQuantity}${quantityUnit} ${totalWeight.gt(0) ? totalWeight + 'kg ' : ''}${totalVolume}cbm`;
 
     // 获取DOM元素
     const warningsTextarea = document.getElementById('box-warnings');
@@ -423,19 +426,43 @@ function setQuoteSource(source) {
     if (source !== '来自报价识别') document.getElementById('package-info-input').value = '';
 }
 
-function quoteError() {
+function readInsuranceFee() {
+    if (!document.getElementById('insurance-fee-checkbox').checked) return {};
+    const value = document.getElementById('insured-value');
+    const rate = document.getElementById('insurance-rate');
+    if (!value.value || !value.validity.valid || value.valueAsNumber <= 0) return { error: '请输入大于 0 的货值' };
+    if (!rate.value || !rate.validity.valid) return { error: '保险费率须为 0 至 100%' };
+    const amount = new Decimal(value.value).mul(rate.value).div(100).toDecimalPlaces(2, Decimal.ROUND_HALF_UP);
+    return { amount };
+}
+
+function quoteError(insurance = readInsuranceFee()) {
+    if (insurance.error) return insurance.error;
     if (recognitionError) return recognitionError;
     if (importStale) return '箱规已变更，请重新导入';
     for (const [id, label] of [['quantity','箱数'], ['weight','实重'], ['volume','体积']]) {
-        const n = Number(document.getElementById(id).value);
-        if (id === 'quantity' && (!Number.isSafeInteger(n) || n <= 0)) return '箱数须为正整数';
-        if (!Number.isFinite(n) || n <= 0) return label + '须大于 0';
+        const input = document.getElementById(id);
+        const n = Number(input.value);
+        if (input.validity.badInput || !Number.isFinite(n) || n < 0) return label + '须为非负数';
+        if (id === 'quantity' && !Number.isSafeInteger(n)) return '箱数须为整数';
     }
+    const hasInput = ['address', 'postcode'].some(id => document.getElementById(id).value.trim()) ||
+        ['quantity', 'weight', 'volume', 'cost_rmb', 'profit_rmb'].some(id => Number(document.getElementById(id).value) !== 0);
+    if (!hasInput) return '请先填写报价信息';
     return '';
 }
 
 function updateQuote() {
-    const error = quoteError();
+    const weightWarning = document.getElementById('express-weight-warning');
+    weightWarning.hidden = true;
+    const insurance = readInsuranceFee();
+    const insuranceEnabled = document.getElementById('insurance-fee-checkbox').checked;
+    document.getElementById('insurance-fields').style.display = insuranceEnabled ? 'flex' : 'none';
+    const insuranceCurrency = document.getElementById('quote-type').value.includes('RMB') ? 'RMB' : 'USD';
+    document.getElementById('insurance-currency').textContent = insuranceCurrency;
+    document.getElementById('insurance-subtotal').textContent = insurance.amount
+        ? `保险费 = ${insurance.amount.toFixed(2)} ${insuranceCurrency}` : insurance.error || '';
+    const error = quoteError(insurance);
     const hint = document.getElementById('quote-source');
     hint.textContent = error && quoteSource ? error : quoteSource;
     hint.className = error ? 'text-danger' : 'text-muted';
@@ -561,9 +588,16 @@ function updateQuote() {
     }
 
     document.getElementById('chargeWeight').value = chargeWeight;
+    if (/express$/i.test(data.channel.trim()) && data.totalQuantity.gt(0) &&
+        chargeWeight.gt(data.totalQuantity.mul(22))) {
+        const average = chargeWeight.div(data.totalQuantity).toDecimalPlaces(2);
+        const detail = average.gt(22) ? ` ${average} kg，` : '已';
+        weightWarning.textContent = `快递派单箱平均计费重${detail}超过 22 kg，请核对箱重。`;
+        weightWarning.hidden = false;
+    }
 
     // 计算计费重 (CBM)：取总实重与材积重的较大者
-    let chargeCBM = new Decimal(Math.ceil(Decimal.max(data.totalWeight.dividedBy(363), data.totalVolume)* 100) / 100);
+    const chargeCBM = Decimal.max(data.totalWeight.dividedBy(363), data.totalVolume).toDecimalPlaces(2, Decimal.ROUND_UP);
     document.getElementById('chargeCBM').value = chargeCBM;
 
     // 计算泡比
@@ -824,6 +858,8 @@ function updateQuote() {
     if (clearanceRequested) feeItems.push({key: "clearance", name: "清关费", amount: new Decimal(clearanceAmount)});
     // 附加费按报价币种向上取整，单列与计入单价沿用相同金额。
     feeItems.forEach(fee => { fee.amount = new Decimal(fee.amount).ceil(); });
+    // 保险费按货值比例计算，保留到分，不随固定附加费向上取整。
+    if (insurance.amount) feeItems.push({key: 'insurance', name: '保险费', amount: insurance.amount});
     const included = feeItems.filter(fee => document.getElementById(`include-fee-${fee.key}`).checked);
     const separate = feeItems.filter(fee => !document.getElementById(`include-fee-${fee.key}`).checked);
     const includedTotal = included.reduce((sum, fee) => sum.add(fee.amount), new Decimal(0));
@@ -837,13 +873,25 @@ function updateQuote() {
         ? quotedAmount.div(billingQuantity)
         : new Decimal(customsFeeIsUSD ? priceUsd : priceRmb);
     const unitLabel = data.quoteType.includes("CBM") ? "cbm" : "kg";
-    const quoteDestination = customsFeeIsUSD && data.address && !/^To\s/i.test(data.address)
-        ? `To ${data.address}`
-        : data.address;
+    const destination = data.address.trim() || data.postcode.trim();
+    const quoteDestination = customsFeeIsUSD && destination && !/^To\s/i.test(destination)
+        ? `To ${destination}` : destination;
+    const hasPrice = !data.costRmb.isZero() || !data.profitRmb.isZero();
+    const hasQuantity = billingQuantity.gt(0) && (data.totalWeight.gt(0) || data.totalVolume.gt(0));
+    const packageUnit = customsFeeIsUSD ? (singleWeight > 50 ? 'pallet' : data.totalQuantity.eq(1) ? 'ctn' : 'ctns')
+        : (singleWeight > 50 ? '托' : '箱');
+    const cargo = [
+        quoteDestination,
+        data.totalQuantity.gt(0) && `${data.totalQuantity}${packageUnit}`,
+        data.totalWeight.gt(0) && `${data.totalWeight.toFixed(0)}kg`,
+        data.totalVolume.gt(0) && `${quoteNumber(data.totalVolume)}cbm`,
+    ].filter(Boolean).join(' ');
     const includedNames = included.map(fee => fee.name).join("、");
-    const englishNames = {remote: "Remote address fee", residential: "Residential fee", overlength: "Overlength fee", oversize: "Oversize fee", overweight: "Overweight fee", pickup: "Pickup fee", delivery: "Delivery fee", customs: "Customs declaration fee", clearance: "Customs clearance fee"};
-    notes = `${quoteDestination} ${data.totalQuantity.toFixed(0)}${customsFeeIsUSD ? (singleWeight > 50 ? "pallet" : data.totalQuantity.lte(1) ? "ctn" : "ctns") : (singleWeight > 50 ? "托" : "箱")} ${data.totalWeight.toFixed(0)}kg ${quoteNumber(data.totalVolume)}cbm\n${data.isDDU ? "DDU" : "DDP"} ${customsFeeIsUSD ? data.channel : getCN(data.channel)}: ${quoteNumber(quotedUnit)} ${feeCurrency}/${unitLabel}`;
-    if (!data.quoteType.includes("单价")) notes += ` * ${billingQuantity}${unitLabel} = ${quoteNumber(quotedAmount)} ${feeCurrency}`;
+    const englishNames = {remote: "Remote address fee", residential: "Residential fee", overlength: "Overlength fee", oversize: "Oversize fee", overweight: "Overweight fee", pickup: "Pickup fee", delivery: "Delivery fee", customs: "Customs declaration fee", clearance: "Customs clearance fee", insurance: "Insurance fee"};
+    notes = cargo ? cargo + '\n' : '';
+    notes += `${data.isDDU ? "DDU" : "DDP"} ${customsFeeIsUSD ? data.channel : getCN(data.channel)}`;
+    if (hasPrice) notes += `: ${quoteNumber(quotedUnit)} ${feeCurrency}/${unitLabel}`;
+    if (hasPrice && hasQuantity && !data.quoteType.includes("单价")) notes += ` * ${billingQuantity}${unitLabel} = ${quoteNumber(quotedAmount)} ${feeCurrency}`;
     notes += ` ${getTransitTime(data.country, data.channel, data.postcode, data.address)} ${customsFeeIsUSD ? "days" : "天"} ${MOQ}`;
     if (data.isMOQ && unitLabel === "kg") {
         notes += customsFeeIsUSD ? ` MOQ is ${moqValue}kg` : ` 最低计费重量：${moqValue}kg`;
@@ -855,9 +903,12 @@ function updateQuote() {
             ? `\n${fee.detail.trim()}`
             : `\n${customsFeeIsUSD ? englishNames[fee.key] : fee.name}: ${quoteNumber(fee.amount)} ${feeCurrency}`;
     }
-    notes += `\n${customsFeeIsUSD ? "Total fee" : "总费用"}: ${quoteNumber(quotedAmount.add(separateTotal))} ${feeCurrency}`;
+    if (hasPrice && hasQuantity) notes += `\n${customsFeeIsUSD ? "Total fee" : "总费用"}: ${quoteNumber(quotedAmount.add(separateTotal))} ${feeCurrency}`;
     if (data.quoteType === "通用-单价") {
-        notes = `${data.address} ${data.isDDU ? "DDU" : "DDP"} ${data.channel}: ${quoteNumber(quotedUnit)} usd/kg ${getTransitTime(data.country, data.channel, data.postcode, data.address)} days`;
+        const rate = hasPrice ? `: ${quoteNumber(quotedUnit)} usd/kg` : '';
+        notes = `${destination} ${data.isDDU ? "DDU" : "DDP"} ${data.channel}${rate} ${getTransitTime(data.country, data.channel, data.postcode, data.address)} days`;
+        if (insurance.amount) notes += included.some(fee => fee.key === 'insurance')
+            ? '\nIncludes: Insurance fee' : `\nInsurance fee: ${quoteNumber(insurance.amount)} usd`;
     }
     const addFeeRMB = new Decimal(0);
     const totalAllFeesRMB = totalPriceRMB.add(customsFeeIsUSD ? includedTotal.mul(exchange_rate) : includedTotal);
@@ -913,7 +964,8 @@ function updateQuote() {
 
     // 将备注内容填入 textarea
     notes = notes.replace(/\bUSD\b/g, "usd");
-    document.getElementById("notes").value = notes;
+    const extraInfo = document.getElementById('quote-extra-info').value.trim();
+    document.getElementById("notes").value = extraInfo ? `== ${extraInfo}\n${notes}` : notes;
     syncExpressPrice(data);
 
 
@@ -978,7 +1030,7 @@ function renderAllBoxSpecsIntoTable(allBoxSpecs, preserveWeight = false) {
         currentRow.querySelector(".height").value =
             boxSpec.height === "" ? "" : boxSpec.height;
         currentRow.querySelector(".weight").value =
-            boxSpec.weight > 0 ? (preserveWeight ? boxSpec.weight : boxSpec.weight.toFixed(2)) : "";
+            boxSpec.weight === 0 ? "0" : boxSpec.weight > 0 ? (preserveWeight ? boxSpec.weight : boxSpec.weight.toFixed(2)) : "";
         currentRow.querySelector(".quantity").value = boxSpec.quantity;
     });
 
@@ -1017,7 +1069,8 @@ function parseFiveNumberBoxRow(str) {
     const length = parseFloat(m[3].replace(",", "."));
     const width = parseFloat(m[4].replace(",", "."));
     const height = parseFloat(m[5].replace(",", "."));
-    if (!Number.isSafeInteger(qty) || ![qty, weight, length, width, height].every((n) => Number.isFinite(n) && n > 0)) {
+    if (!Number.isSafeInteger(qty) || qty < 0 || !Number.isFinite(weight) || weight < 0 ||
+        ![length, width, height].every((n) => Number.isFinite(n) && n > 0)) {
         return null;
     }
     return {
@@ -1048,7 +1101,7 @@ function parseLooseDecimal(raw) {
  * 3) 七列：箱数 | 单箱毛重kg | 长 | x | 宽 | x | 高
  * 支持常见表头与空格分列。整段校验通过后才填入，避免静默漏行。
  */
-function parseExcelTsvBoxPaste(raw, onError) {
+function parseExcelTsvBoxPaste(raw, onError, allowZero = true) {
     const rows = [];
     const lines = (raw || '').trim().split(/\r?\n/);
     for (const [index, rawLine] of lines.entries()) {
@@ -1063,8 +1116,10 @@ function parseExcelTsvBoxPaste(raw, onError) {
         if (fields.length < 3) return fail('请按箱数、单箱重量、尺寸分列');
         const quantity = parseLooseDecimal(fields[0]);
         const weight = parseLooseDecimal(fields[1].replace(/kgs?$/i, ''));
-        if (!Number.isSafeInteger(quantity) || quantity <= 0) return fail('箱数须为正整数');
-        if (!(weight > 0)) return fail('单箱实重须大于 0');
+        if (!Number.isSafeInteger(quantity) || quantity < (allowZero ? 0 : 1)) return fail(allowZero ? '箱数须为非负整数' : '箱数须为正整数');
+        if (!Number.isFinite(weight) || weight < 0 || (!allowZero && weight === 0)) {
+            return fail(allowZero ? '单箱实重须为非负数，未知可填 0' : '单箱实重须大于 0');
+        }
         const five = fields.length >= 5 ? fields.slice(2,5) : fields[2].split(/\s+/);
         const dims = five.length === 3 && five.every(value => parseLooseDecimal(value) > 0)
             ? {length:parseLooseDecimal(five[0]),width:parseLooseDecimal(five[1]),height:parseLooseDecimal(five[2])}
@@ -1156,7 +1211,7 @@ function parseDimensions() {
 
     if (invalidCargoText(input)) {
         renderAllBoxSpecsIntoTable([]);
-        document.getElementById('box-error').textContent = '重量和尺寸须大于 0，箱数须为正整数';
+        document.getElementById('box-error').textContent = '重量不能为负，尺寸须大于 0，箱数须为非负整数';
         return;
     }
     // 若在单行框里直接粘贴了 Excel 三列表格（含制表符），走表格解析
@@ -1268,7 +1323,7 @@ function parseDimensions() {
 
         // 标准化尺寸（向上取整到整数）
         if ((dimensionMatch && !(length > 0 && width > 0 && height > 0)) ||
-            (weightMatch && !(weight > 0)) || (quantityMatch && (!Number.isSafeInteger(quantity) || quantity <= 0)) ||
+            (weightMatch && (!Number.isFinite(weight) || weight < 0)) || (quantityMatch && (!Number.isSafeInteger(quantity) || quantity < 0)) ||
             (!dimensionMatch && !weightMatch)) {
             invalidLines.push(index + 1);
             return;
@@ -1385,7 +1440,7 @@ function parsePackageInfo() {
     setQuoteSource('来自报价识别');
     const input = document.getElementById("package-info-input").value.trim();
     if (invalidCargoText(input)) {
-        recognitionError = '重量和尺寸须大于 0，箱数须为正整数';
+        recognitionError = '重量不能为负，尺寸须大于 0，箱数须为正整数';
         return updateQuote();
     }
     // 使用正则表达式解析箱数、重量、体积、尺寸
@@ -2263,6 +2318,9 @@ function quoteHistoryApiRowToRecord(apiRow) {
             pickupFeeRmb: apiRow.pickupFeeRmb || 0,
             pickupFeeUsd: apiRow.pickupFeeUsd || 0,
             hasDeliveryFee: !!apiRow.hasDeliveryFee,
+            insuredValue: apiRow.insuredValue,
+            insuranceRate: apiRow.insuranceRate,
+            includeInsurance: !!apiRow.includeInsurance,
             deliveryFeeRmb: apiRow.deliveryFeeRmb || 0,
             deliveryFeeUsd: apiRow.deliveryFeeUsd || 0,
             isDDU: !!apiRow.isDDU,
@@ -2412,6 +2470,11 @@ function saveQuoteHistory() {
             isMOQ: document.getElementById('MOQ').checked || false,
             moqValue: parseFloat(document.getElementById('moq-input').value) || 0,
             hasPickupFee: document.getElementById('pickup-fee-checkbox').checked || false,
+            insuredValue: document.getElementById('insurance-fee-checkbox').checked
+                ? document.getElementById('insured-value').valueAsNumber : null,
+            insuranceRate: document.getElementById('insurance-fee-checkbox').checked
+                ? document.getElementById('insurance-rate').valueAsNumber : 0.5,
+            includeInsurance: document.getElementById('insurance-fee-checkbox').checked && document.getElementById('include-fee-insurance').checked,
             pickupFeeRmb: parseFloat(document.getElementById('pickup-fee').value) || 0,
             pickupFeeUsd: parseFloat(document.getElementById('pickup-fee-USD').value) || 0,
             hasDeliveryFee: document.getElementById('delivery-fee-checkbox')?.checked || false,
@@ -2710,6 +2773,11 @@ function loadQuoteToForm(quoteId) {
         }
         
         setQuoteSource("来自报价历史");
+        document.getElementById('insurance-fee-checkbox').checked = record.insuredValue > 0;
+        document.getElementById('insured-value').value = record.insuredValue ?? '';
+        document.getElementById('insurance-rate').value = record.insuranceRate ?? 0.5;
+        document.getElementById('include-fee-insurance').checked = !!record.includeInsurance;
+        document.getElementById('quote-extra-info').value = (record.notes || '').match(/^== ([^\r\n]+)/)?.[1] || '';
         // 填充表单数据
         document.getElementById('address').value = record.address;
         document.getElementById('postcode').value = record.postcode;
@@ -3002,7 +3070,7 @@ function parseBatchRecognition(raw) {
     for (const [index, line] of lines.entries()) {
         if (index === 0 && /^(?:箱数|数量|重量|quantity|qty)(?:\s|$)/i.test(line)) continue;
         if (/[-−]\s*\d/.test(line)) throw Error('第' + (index + 1) + '行不能有负数');
-        const excel = parseExcelTsvBoxPaste(line);
+        const excel = parseExcelTsvBoxPaste(line, undefined, false);
         if (excel && excel.length === 1) { specs.push(excel[0]); continue; }
         const dims = line.match(/(\d+(?:\.\d+)?)\s*(?:cm\s*)?[*xX×хХ]\s*(\d+(?:\.\d+)?)\s*(?:cm\s*)?[*xX×хХ]\s*(\d+(?:\.\d+)?)\s*(cm|mm|m|米|inch|in|英寸)?/i);
         const weight = line.match(/(\d+(?:\.\d+)?)\s*(kgs?|lbs?|磅)/i);

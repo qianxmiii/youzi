@@ -336,7 +336,7 @@ function getBoxTableData() {
  */
 function isValidCalculation(data) {
     return data.totalQuantity > 0 && 
-           data.totalWeight > 0 && 
+           data.totalWeight >= 0 &&
            data.totalVolume > 0 &&
            data.boxData.length > 0 &&
            data.boxData.reduce((sum, b) => sum + b.quantity, 0) === data.totalQuantity &&
@@ -432,7 +432,8 @@ function loadCalculationFromHistory(historyId) {
     const boxes = record.data?.boxData;
     if (!Array.isArray(boxes) || !boxes.length || boxes.some(box =>
         !Number.isSafeInteger(box?.quantity) || box.quantity <= 0 ||
-        ![box.length, box.width, box.height, box.weight].every(value => Number.isFinite(value) && value > 0))) {
+        !Number.isFinite(box.weight) || box.weight < 0 ||
+        ![box.length, box.width, box.height].every(value => Number.isFinite(value) && value > 0))) {
         showToast('历史箱规明细无效，未覆盖当前输入', 'warning');
         return;
     }

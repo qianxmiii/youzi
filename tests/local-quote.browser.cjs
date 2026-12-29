@@ -42,6 +42,46 @@ const assets = new Set([
         target.dispatchEvent(new Event('input', { bubbles: true }));
       }
 
+      input('address', 'TEST');
+      check(el('notes').value.includes('TEST') && !el('notes').value.includes('0ctns'), 'address only');
+      const originalQuote = el('notes').value;
+      input('quote-extra-info', '  REF-TEST  ');
+      updateQuote();
+      check(el('notes').value === '== REF-TEST\n' + originalQuote, 'single quote reference on its own line');
+      input('quote-extra-info', ' ');
+      check(el('notes').value === originalQuote, 'empty reference leaves quote unchanged');
+      input('weight', 25);
+      check(el('notes').value.includes('25kg') && !el('notes').value.includes('Total fee'), 'weight only, no price');
+      input('cost_rmb', 12);
+      check(el('notes').value.includes('Total fee') && !el('notes').value.includes('0cbm'), 'partial cargo quote');
+      const originalFormat = el('quote-type').value;
+      const beforeInsurance = el('notes').value;
+      const totalFee = () => Number(el('notes').value.match(/Total fee: ([\d.]+)/)[1]);
+      const originalTotal = totalFee();
+      el('insurance-fee-checkbox').click();
+      check(el('insurance-rate').value === '0.5' && el('copy-quote-button').disabled, 'insurance defaults and missing value');
+      input('insured-value', '1235');
+      check(text('insurance-subtotal').includes('6.18 USD'), 'insurance rounds to cents');
+      check(Math.abs(totalFee() - originalTotal - 6.18) < 0.001, 'insurance counted once');
+      el('include-fee-insurance').click();
+      check(el('notes').value.includes('Includes: Insurance fee') && Math.abs(totalFee() - originalTotal - 6.18) < 0.001, 'insurance included once');
+      el('include-fee-insurance').click();
+      input('insurance-rate', '-1');
+      check(!el('notes').value && el('copy-quote-button').disabled, 'invalid insurance rate');
+      input('insurance-rate', '1');
+      for (const option of el('quote-type').options) {
+        el('quote-type').value = option.value;
+        updateQuote();
+        check(el('notes').value.includes(option.value.includes('RMB') ? '保险费: 12.35 RMB' : 'Insurance fee: 12.35 usd'), 'insurance ' + option.value);
+      }
+      el('quote-type').value = originalFormat;
+      el('insurance-fee-checkbox').click();
+      check(el('notes').value === beforeInsurance, 'no insurance after switching off');
+      input('weight', '');
+      check(el('notes').value.includes('usd/kg') && !el('notes').value.includes('Total fee'), 'unit price without cargo');
+      input('address', '');
+      input('cost_rmb', 0);
+      check(!el('notes').value, 'clear partial quote');
       input('dimension-input', '45*45*50cm, 10.15kg, 21ctns');
       parseDimensions();
       const cell = selector => document.querySelector('#box-table .input-row ' + selector);
@@ -82,8 +122,10 @@ const assets = new Set([
       check(JSON.parse(localStorage.calculationHistory).length === 1 && el('weight').value === '44', 'invalid import or history');
       check(el('copy-quote-button').disabled && !el('notes').value, 'stale quote');
       input(cell('.weight'),10);
+      input(cell('.quantity'),0);
+      check(!text('box-error') && Number(text('total-quantity')) === Number(document.querySelectorAll('.input-row .quantity')[1].value), 'zero cartons');
       input(cell('.quantity'),1.5);
-      check(text('box-error').includes('正整数'), 'decimal quantity');
+      check(text('box-error').includes('非负整数'), 'decimal quantity');
       loadCalculationFromHistory(history[0].id);
       check(text('total-weight') === '44' && document.querySelectorAll('#box-table tr').length === 2,'restore valid');
       importData();
@@ -214,6 +256,36 @@ const assets = new Set([
       input('t_weight',726);
       calculateCostDDU();
       check(text('tax-formula').includes('2 计费方') && Number(text('t_tax-amount')) === Math.ceil(167 * 2 * .3 * cost_exchange_rate), 'tax on billing volume');
+      input('dimension-input', '109*100*50cm 0kg 2ctns');
+      parseDimensions();
+      check(!text('box-error') && cell('.weight').value === '0' && text('total-volume') === '1.09', 'zero weight dimension input');
+      input(cell('.weight'), '');
+      check(text('box-error').includes('单箱实重'), 'missing weight still requires explicit zero');
+      input(cell('.weight'), 0);
+      check(!text('box-error') && !text('summary-desc').includes('0kg'), 'manual zero weight');
+      input('box-excel-paste', '2\t0\t109\t100\t50');
+      parseExcelBoxPasteFromTextarea();
+      check(cell('.weight').value === '0' && parseExcelTsvBoxPaste('2 0 109x100x50')[0].weight === 0, 'zero weight Excel');
+      saveCalculationHistory();
+      const noWeight = JSON.parse(localStorage.calculationHistory).find(row => row.data.totalWeight === 0 && row.data.totalVolume === 1.09);
+      input(cell('.weight'), 10);
+      loadCalculationFromHistory(noWeight.id);
+      check(cell('.weight').value === '0', 'zero weight history restored');
+      importData();
+      input('cost_rmb', 10);
+      for (const format of ['通用-CBM', '通用-RMB-CBM']) {
+        el('quote-type').value = format;
+        updateQuote();
+        check(el('chargeCBM').value === '1.09' && el('notes').value.includes('* 1.09cbm') && !el('notes').value.includes('0kg'), 'volume-only ' + format);
+      }
+      const oldQuote = { id: 'old', address: 'TEST', weight: 25, costRmb: 12, quoteType: '通用',
+        deliveryMethod: el('delivery-method-select').value, country: el('country-select').value, origin: el('origin-select').value };
+      window.quoteHistoryAll = [oldQuote, { ...oldQuote, id: 'new', insuredValue: 1000, insuranceRate: 0.8, includeInsurance: true }]
+        .map(quoteHistoryApiRowToRecord);
+      loadQuoteToForm('new');
+      check(text('insurance-subtotal').includes('8.00 USD') && el('include-fee-insurance').checked, 'restore insurance from history');
+      loadQuoteToForm('old');
+      check(!el('insurance-fee-checkbox').checked && !el('insured-value').value && el('insurance-rate').value === '0.5', 'clear insurance for old records');
       return checks;
     });
     assert.deepEqual(errors, []);

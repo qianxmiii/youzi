@@ -145,7 +145,7 @@
               <th class="narrow-column">长 (cm)</th>
               <th class="narrow-column">宽 (cm)</th>
               <th class="narrow-column">高 (cm)</th>
-              <th class="narrow-column">单箱实重</th>
+              <th class="narrow-column" title="按方报价时，重量未知可填 0">单箱实重</th>
               <th class="narrow-column">箱数</th>
               <th class="narrow-column">体积</th>
               <th class="narrow-column">单箱材积</th>
@@ -280,7 +280,7 @@
                 <form>
                   <!-- 报价识别：箱数、重量、体积 -->
                   <div>
-                    <label for="package-info-input" class = "subtitle">报价识别</label> <small id="quote-source" role="status"></small>
+                    <label for="package-info-input" class="subtitle">报价识别</label> <small id="quote-source" role="status"></small>
                     <input type="text" id="package-info-input" class="form-control" placeholder="例如: 21ctns 8.3 kg 2.126 cbm 或 45*45*50 10kg 21箱"
                       oninput="parsePackageInfo()" />
                     <div class="form-text">支持格式：箱数 重量 体积 或 长*宽*高 重量 箱数（支持多种分隔符和单位）</div>
@@ -289,6 +289,7 @@
                   <table id="additional-info-table" class="table table-fixed">
                     <thead>
                       <tr>
+                        <th><label for="quote-extra-info">补充信息</label></th>
                         <th>运输方式</th>
                         <th>国家</th>
                         <th>发货地</th>
@@ -298,6 +299,9 @@
                     </thead>
                     <tbody>
                       <tr>
+                        <td>
+                          <input type="text" id="quote-extra-info" class="form-control" placeholder="选填，如 RA2675" oninput="updateQuote()" />
+                        </td>
                         <!-- 派送方式 -->
                         <td>
                           <select id="delivery-method-select" class="form-control" oninput="updateQuote(); updateQuoteTips();" onchange="handleDeliveryMethodChange(); showTab('expressQueryTab'); checkCostInput(); updateQuoteTips();"></select>
@@ -352,7 +356,7 @@
 <th class="hidden">总报价 (RMB)</th>
 <th class="quote-computed-cell">单价</th>
 <th class="quote-computed-cell">综合单价</th></tr></thead><tbody><tr>
-<td><input type="text" id="address" class="form-control uppercase" onchange="updatePostcode()" oninput="checkSpecificAddress()" /></td>
+<td><input type="text" id="address" class="form-control uppercase" onchange="updatePostcode()" oninput="checkSpecificAddress(); updateQuote()" /></td>
 <td><input type="text" id="postcode" class="form-control" oninput="checkRemoteAddress()" /></td>
 <td><input type="number" id="quantity" class="form-control" value="0" oninput="setQuoteSource('手动输入'); updateQuote()" /></td>
 <td><input type="number" id="weight" class="form-control" value="0" oninput="setQuoteSource('手动输入'); updateQuote()" /></td>
@@ -379,6 +383,7 @@
                           data-bs-toggle="tooltip" data-bs-placement="top" title="包含提货费、偏远费等所有费用后的单价" /><button type="button" class="fee-inclusion-button" popovertarget="fee-inclusion-panel" id="fee-inclusion-trigger">计入费用</button></td></tr></tbody></table></div>
                 </form>
 
+                <div id="express-weight-warning" class="text-danger small mt-1" role="status" hidden></div>
                 <!-- 多选模块 MOQ等 -->
                 <div class="option-items align-items-center quote-options quote-options-main" aria-label="附加条件与报价设置">
                   <!-- 偏远 -->
@@ -476,6 +481,19 @@
                     <label class="fee-field fee-quantity"><span>箱数</span><input type="number" id="overweight-quantity" aria-label="超重箱数" title="箱数" placeholder="箱数" class="form-control" min="0" step="1" value="0" oninput="updateQuote()" /></label>
                     <output id="overweight-subtotal" class="fee-subtotal">= 0 RMB</output>
                   </div>
+                  <div id="insurance-fields" class="surcharge-detail-row" style="display: none;">
+                    <label for="insured-value" class="surcharge-detail-name">货值</label>
+                    <span class="fee-input-unit">
+                      <input type="number" id="insured-value" min="0" step="any" class="form-control" placeholder="货值" oninput="updateQuote()" />
+                      <span id="insurance-currency">USD</span>
+                    </span>
+                    <label for="insurance-rate" class="mb-0">保险费率</label>
+                    <span class="fee-input-unit">
+                      <input type="number" id="insurance-rate" min="0" max="100" step="any" class="form-control" value="0.5" oninput="updateQuote()" />
+                      <span>%</span>
+                    </span>
+                    <output id="insurance-subtotal" class="fee-subtotal" for="insured-value insurance-rate"></output>
+                  </div>
                 </div>
                 <!-- 费用选项另起一行 -->
                 <div class="option-items align-items-center quote-options quote-options-fees" aria-label="附加费用">
@@ -508,6 +526,10 @@
                   <div class="form-check mr-3">
                     <input type="checkbox" id="clearance-fee-checkbox" class="form-check-input" onchange="updateQuote()" />
                     <label for="clearance-fee-checkbox" class="form-check-label">清关费 <span id="clearance-fee-amount" class="quote-fee-amount"></span></label>
+                  </div>
+                  <div class="form-check mr-3">
+                    <input type="checkbox" id="insurance-fee-checkbox" class="form-check-input" aria-controls="insurance-fields" onchange="updateQuote()" />
+                    <label for="insurance-fee-checkbox" class="form-check-label">保险费</label>
                   </div>
                   <!-- 承运商选择（界面隐藏，保留 DOM 供分泡/tooltip 逻辑） -->
                   <div class="form-floating mr-3" style="width: 150px; display: none;">
@@ -2050,7 +2072,7 @@
 
 <div id="fee-inclusion-panel" popover="auto" aria-labelledby="fee-inclusion-heading">
   <div class="fee-popover-heading"><strong id="fee-inclusion-heading">计入综合单价</strong><button type="button" popovertarget="fee-inclusion-panel" popovertargetaction="hide" aria-label="关闭">×</button></div>
-  <div class="fee-inclusion-options"><label><input type="checkbox" id="include-fee-remote" onchange="updateQuote()" checked> 偏远费</label><label><input type="checkbox" id="include-fee-residential" onchange="updateQuote()" > 住宅费</label><label><input type="checkbox" id="include-fee-overlength" onchange="updateQuote()" > 超长费</label><label><input type="checkbox" id="include-fee-oversize" onchange="updateQuote()" > 超尺寸费</label><label><input type="checkbox" id="include-fee-overweight" onchange="updateQuote()" > 超重费</label><label><input type="checkbox" id="include-fee-pickup" onchange="updateQuote()" > 提货费</label><label><input type="checkbox" id="include-fee-delivery" onchange="updateQuote()" > 派送费</label><label><input type="checkbox" id="include-fee-customs" onchange="updateQuote()" > 报关费</label><label><input type="checkbox" id="include-fee-clearance" onchange="updateQuote()" > 清关费</label></div>
+  <div class="fee-inclusion-options"><label><input type="checkbox" id="include-fee-remote" onchange="updateQuote()" checked> 偏远费</label><label><input type="checkbox" id="include-fee-residential" onchange="updateQuote()" > 住宅费</label><label><input type="checkbox" id="include-fee-overlength" onchange="updateQuote()" > 超长费</label><label><input type="checkbox" id="include-fee-oversize" onchange="updateQuote()" > 超尺寸费</label><label><input type="checkbox" id="include-fee-overweight" onchange="updateQuote()" > 超重费</label><label><input type="checkbox" id="include-fee-pickup" onchange="updateQuote()" > 提货费</label><label><input type="checkbox" id="include-fee-delivery" onchange="updateQuote()" > 派送费</label><label><input type="checkbox" id="include-fee-customs" onchange="updateQuote()" > 报关费</label><label><input type="checkbox" id="include-fee-clearance" onchange="updateQuote()" > 清关费</label><label><input type="checkbox" id="include-fee-insurance" onchange="updateQuote()"> 保险费</label></div>
 </div>
 <script>
 (() => {

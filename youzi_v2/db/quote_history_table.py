@@ -43,6 +43,12 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
 
 def _ensure_quote_history_incremental_columns(conn: sqlite3.Connection) -> None:
     cols = {r[1] for r in conn.execute(f"PRAGMA table_info({TABLE_NAME})").fetchall()}
+    if "insured_value" not in cols:
+        conn.execute(f"ALTER TABLE {TABLE_NAME} ADD COLUMN insured_value REAL")
+    if "insurance_rate" not in cols:
+        conn.execute(f"ALTER TABLE {TABLE_NAME} ADD COLUMN insurance_rate REAL NOT NULL DEFAULT 0.5")
+    if "include_insurance" not in cols:
+        conn.execute(f"ALTER TABLE {TABLE_NAME} ADD COLUMN include_insurance INTEGER NOT NULL DEFAULT 0")
     if "customer" not in cols:
         conn.execute(
             f"ALTER TABLE {TABLE_NAME} ADD COLUMN customer TEXT NOT NULL DEFAULT '00'"
@@ -169,6 +175,9 @@ def _create_fresh_table(conn: sqlite3.Connection) -> None:
             total_price_rmb REAL NOT NULL DEFAULT 0,
             unit_price_rmb REAL NOT NULL DEFAULT 0,
             quote_type TEXT NOT NULL DEFAULT '通用',
+            insured_value REAL,
+            insurance_rate REAL NOT NULL DEFAULT 0.5,
+            include_insurance INTEGER NOT NULL DEFAULT 0,
             notes TEXT NOT NULL DEFAULT ''
         )
         """
@@ -249,6 +258,9 @@ def _payload_to_row_tuple(
         _float_val(payload.get("unitPriceRmb")),
         str(payload.get("quoteType") or "通用"),
         str(payload.get("notes") or ""),
+        _float_val(payload.get("insuredValue")) or None,
+        _float_val(payload["insuranceRate"]) if payload.get("insuranceRate") is not None else 0.5,
+        _bool_int(payload.get("includeInsurance")),
     )
 
 
@@ -269,7 +281,7 @@ INSERT OR REPLACE INTO {TABLE_NAME} (
     is_ddu, is_usd,
     charge_weight, charge_cbm, volume_ratio,
     total_price_usd, total_price_rmb, unit_price_rmb,
-    quote_type, notes
+    quote_type, notes, insured_value, insurance_rate, include_insurance
 ) VALUES (
     ?,?,?,?,
     ?,?,
@@ -286,7 +298,7 @@ INSERT OR REPLACE INTO {TABLE_NAME} (
     ?,?,
     ?,?,?,
     ?,?,?,
-    ?,?
+    ?,?,?,?,?
 )
 """
 
@@ -360,6 +372,9 @@ def _row_to_api_dict(row: sqlite3.Row) -> dict[str, Any]:
         "totalPriceRmb": float(row["total_price_rmb"] or 0),
         "unitPriceRmb": float(row["unit_price_rmb"] or 0),
         "quoteType": row["quote_type"],
+        "insuredValue": row["insured_value"],
+        "insuranceRate": row["insurance_rate"],
+        "includeInsurance": b("include_insurance"),
         "notes": row["notes"],
         "channel": row["delivery_method"],
         "amount": float(row["total_price_usd"] or 0),

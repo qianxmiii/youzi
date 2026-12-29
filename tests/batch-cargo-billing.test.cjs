@@ -88,8 +88,7 @@ for (const [name, specs] of cases) for (const [channel, method] of channels) {
     const want = expected(specs, channel);
     const batch = context.summarizeBatchCargo(specs, channel).chargeWeight.toString();
     const upper = calculator(specs, method);
-    // 零分配仅在地址矩阵可用，箱规表不接受空票或零箱。
-    const validRows = specs.length > 0 && specs.every(s => s.quantity > 0);
+    const validRows = specs.length > 0 && specs.every(s => s.quantity >= 0);
     if (batch !== want || upper !== (validRows ? want : null)) failures.push({name, channel, expected: want, batch, calculator: upper});
 }
 assert.equal(failures.length, 0, JSON.stringify(failures, null, 2));
